@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 from cli_support import output_conflicts
-from truth_references import iter_references
+from truth_references import iter_records, iter_references
 
 
 def load_truth(path: Path) -> dict[str, Any] | None:
@@ -26,16 +26,6 @@ def load_truth(path: Path) -> dict[str, Any] | None:
     return document
 
 
-def walk(value: Any):
-    if isinstance(value, dict):
-        yield value
-        for child in value.values():
-            yield from walk(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from walk(child)
-
-
 def relation(key: str) -> str:
     return {
         "source_refs": "derived_from", "behavior_refs": "specifies",
@@ -46,14 +36,15 @@ def relation(key: str) -> str:
 
 
 def build(document: dict[str, Any], baseline: str) -> dict[str, Any]:
-    ids = {node["id"] for node in walk(document) if isinstance(node.get("id"), str)}
+    ids = {record.id for record in iter_records(document)}
     targets = set(ids)
     if isinstance(document.get("truth_id"), str):
         targets.add(document["truth_id"])
     edges: dict[tuple[str, str, str], dict[str, str]] = {}
     unresolved = []
     external = []
-    for ref in iter_references(document, document.get("truth_id")):
+    for ref in iter_references(document, document.get("truth_id"),
+                               on_error=lambda error: unresolved.append(error.record())):
         if ref.external:
             if ref.valid_locator:
                 external.append(ref.record())

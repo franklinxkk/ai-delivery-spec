@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -9,6 +10,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from cli_support import validation_environment
+import ai_delivery_spec_cli as cli
 import manage_execution_state as execution
 
 
@@ -20,6 +22,25 @@ def test_validation_child_has_utf8_but_no_caller_secret(monkeypatch):
          "'UNRELATED_PROJECT_SECRET' in os.environ, 'NODE_OPTIONS' in os.environ)"],
         env=validation_environment(), capture_output=True, text=True, check=True)
     assert proc.stdout.strip() == "utf-8 False False"
+
+
+@pytest.mark.parametrize("profile", ["fast", "release"])
+def test_source_checkout_checks_use_local_validation_environment(monkeypatch, profile):
+    monkeypatch.setenv("UNRELATED_PROJECT_SECRET", "test-marker")
+    monkeypatch.setenv("ADS_SKILL_ROOT", "another-checkout")
+    commands = []
+
+    def record(command, **kwargs):
+        commands.append(command)
+        assert kwargs["cwd"] == ROOT
+        assert kwargs["env"] == validation_environment()
+        assert "UNRELATED_PROJECT_SECRET" not in kwargs["env"]
+        assert "ADS_SKILL_ROOT" not in kwargs["env"]
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(cli.subprocess, "run", record)
+    assert cli.run_check(SimpleNamespace(profile=profile, product_truth=None, keep_going=False)) == 0
+    assert commands
 
 
 def test_ledger_output_preserves_source_and_accepts_dedicated_path(tmp_path):

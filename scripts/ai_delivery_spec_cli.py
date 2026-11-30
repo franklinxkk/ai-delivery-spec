@@ -658,7 +658,7 @@ def run_check(args: argparse.Namespace) -> int:
     failed = 0
     for cmd in commands:
         print("+ " + " ".join(cmd))
-        result = subprocess.run(cmd, cwd=ROOT, text=True)
+        result = subprocess.run(cmd, cwd=ROOT, text=True, env=validation_environment())
         if result.returncode != 0:
             failed = result.returncode
             if not args.keep_going:

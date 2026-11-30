@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -17,6 +18,9 @@ from urllib.parse import unquote
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from truth_references import iter_truth_ids
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 
@@ -212,21 +216,8 @@ ID_PATTERN = re.compile(
 )
 
 
-def walk(value: Any):
-    if isinstance(value, dict):
-        yield value
-        for child in value.values():
-            yield from walk(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from walk(child)
-
-
 def truth_ids(document: dict[str, Any]) -> set[str]:
-    ids = {node["id"] for node in walk(document) if isinstance(node.get("id"), str)}
-    if document.get("truth_id"):
-        ids.add(document["truth_id"])
-    return ids
+    return set(iter_truth_ids(document))
 
 
 def main() -> int:

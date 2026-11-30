@@ -11,6 +11,8 @@
 | YAML 元数据报错 | 按报错文件和行列修括号、引号、缩进或分隔线；尚未检查业务内容，不为语法错误补需求。 |
 | Gate 返回 GATE-INPUT-FORMAT / ENCODING / READ | 这是输入错误，内容尚未检查；JSON 保留 BLOCKED、assessment.kind=input_error、对象路径与恢复方法，退出码为2。保留 Word/PDF 等原件，另存 UTF-8 文本投影，按原件核对图表与排版；不要改扩展名或忽略解码错误来绕过。修正输入后重跑。 |
 | 文件或依赖缺失 | 使用本次输出的绝对路径和当前 Python 解释器命令；确认输入存在后重跑，未读取不能称检查完成。 |
+| `query-truth` 已写出文件，但显示 `PARTIAL` | 先看 `closure.gaps`。超出读取范围的数据由有权限的人核对；来源缺失、引用格式错误则回到原文修正。`complete` 表示本次输出的内部引用可解析。外部评审等记录列在 `unverified_external_refs`，仍需查看原件。 |
+| 要复现发行版的 Python 检查环境 | 在独立虚拟环境中用 `python -m pip install -r scripts/requirements.txt` 安装。本次清单固定两项直接依赖。已有环境实际使用的版本可用 `python -m pip show PyYAML jsonschema` 查看。 |
 | Gate 报 GAP | 看具体 ref 和未证明事项；可能是定位/证据不足，不能一律理解为业务缺失。 |
 | 局部 gate 被其他模块影响 | 使用 scope-ref；明确归属的正文发现可排除，无归属疑点仍待核实。不要通过删内容或降低等级隐藏缺口。 |
 | 语义评阅显示 pass | 脚本只检查范围、版本与引用声明；仍需实际读取证据，不能证明签署者身份或全部业务正确。 |

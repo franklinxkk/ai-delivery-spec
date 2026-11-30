@@ -124,8 +124,11 @@ def builder():
 ])
 def test_packager_checks_prototype_smoke_result(tmp_path, monkeypatch, code, output, accepted):
     build = builder()
+    monkeypatch.setenv("UNRELATED_PACKAGE_SETTING", "test-marker")
 
     def invoke(command, **kwargs):
+        assert "UNRELATED_PACKAGE_SETTING" not in kwargs["env"]
+        assert kwargs["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
         if command[1] == "scripts/quality_gate.py":
             return subprocess.CompletedProcess(command, code, output, "")
         return subprocess.CompletedProcess(command, 0, "", "")

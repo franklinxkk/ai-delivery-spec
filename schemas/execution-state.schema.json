@@ -76,7 +76,8 @@
       "properties": {
         "allowed_ids": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "allowed_domains": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
-        "denied_ids": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+        "denied_ids": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "retain_allowed_ids": { "type": "boolean", "description": "Preserve an explicitly narrowed record allowlist across later checkpoints." }
       }
     },
     "stage": {

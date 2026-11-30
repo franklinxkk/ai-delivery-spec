@@ -18,7 +18,7 @@ description: Clarify, create, review and change requirements, PRDs and prototype
 
 ## 工具与文件范围
 
-日常讨论只需阅读。可选 Python 工具读取指定材料、校验配置、向所选项目写入交付物或团队绑定。检查可调用本地 Python、Git 或 Node。安装由宿主负责；联网、凭据与发布遵循宿主权限和本次授权。
+日常讨论只需阅读。可选校验工具读取指定的项目文件，按所选路径写入结果，可运行本地 Python、Git 或 Node。离线校验无需账号或 API 密钥。安装依赖、联网检索和对外发布各按宿主权限与本次授权执行。
 
 ## 按具体缺口取参考
 

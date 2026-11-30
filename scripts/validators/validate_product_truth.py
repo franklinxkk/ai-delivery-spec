@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = ROOT / "schemas" / "product-truth.schema.json"
 sys.path.insert(0, str(ROOT / "scripts"))
-from truth_references import iter_references
+from truth_references import iter_references, iter_truth_ids
 
 
 def load_document(path: Path) -> Any:
@@ -27,19 +27,8 @@ def load_document(path: Path) -> Any:
     return yaml.safe_load(text)
 
 
-def walk(value: Any):
-    if isinstance(value, dict):
-        yield value
-        for child in value.values():
-            yield from walk(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from walk(child)
-
-
-def collect_ids(document: Any) -> tuple[set[str], list[str]]:
-    values = [node["id"] for node in walk(document) if "id" in node and isinstance(node["id"], str)]
-    values += [document["truth_id"]] if isinstance(document, dict) and document.get("truth_id") else []
+def collect_ids(document: dict[str, Any]) -> tuple[set[str], list[str]]:
+    values = list(iter_truth_ids(document))
     duplicates = [item for item, count in Counter(values).items() if count > 1]
     return set(values), duplicates
 
@@ -50,7 +39,8 @@ def semantic_failures(document: dict[str, Any]) -> list[str]:
     if duplicates:
         failures.append("duplicate stable IDs: " + ", ".join(sorted(duplicates)))
 
-    for ref in iter_references(document, document.get("truth_id")):
+    for ref in iter_references(document, document.get("truth_id"),
+                               on_error=lambda error: failures.append(f"malformed {error.field} at {error.path}")):
         if ref.external:
             if not ref.valid_locator:
                 failures.append(f"invalid external locator at {ref.path}")

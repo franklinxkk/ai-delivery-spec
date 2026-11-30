@@ -21,6 +21,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "maintainer" / "runtime-package.yaml"
+sys.path.insert(0, str(ROOT / "scripts"))
+from cli_support import validation_environment
 
 
 def matched(relative: str, patterns: list[str]) -> bool:
@@ -53,13 +55,13 @@ def file_record(path: Path) -> dict[str, object]:
 def source_revision() -> tuple[str, bool]:
     try:
         revision = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True,
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, capture_output=True, env=validation_environment(),
         )
         if revision.returncode or not revision.stdout.strip():
             return "uncommitted-dirty", True
         commit = revision.stdout.strip()
         status = subprocess.run(
-            ["git", "status", "--porcelain"], cwd=ROOT, text=True, capture_output=True,
+            ["git", "status", "--porcelain"], cwd=ROOT, text=True, capture_output=True, env=validation_environment(),
         )
     except OSError:
         return "uncommitted-dirty", True
@@ -112,7 +114,7 @@ def self_check(root: Path) -> list[str]:
         [sys.executable, "scripts/validators/validate_spec_config.py", "examples/spec.config.example.yaml"],
         [sys.executable, "scripts/ai_delivery_spec_cli.py", "gate", "--profile", "prd", "--prd", "examples/minimal-v5/requirement-card.md", "--level", "auto"],
     )
-    clean_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    clean_env = {**validation_environment(), "PYTHONDONTWRITEBYTECODE": "1"}
     for command in commands:
         result = subprocess.run(command, cwd=root, text=True, encoding="utf-8", capture_output=True, env=clean_env)
         if result.returncode:

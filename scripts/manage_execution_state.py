@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 from cli_support import output_conflicts, validation_environment
+from truth_references import iter_truth_ids
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,11 +182,40 @@ def walk(value: Any):
             yield from walk(child)
 
 
-def truth_ids(truth: dict[str, Any]) -> list[str]:
+def truth_ids(truth: dict[str, Any], kind: str = "product_truth") -> list[str]:
+    if kind == "product_truth":
+        return sorted(set(iter_truth_ids(truth)))
+    # Discovery contracts have their own structure and allow embedded records.
     values = {node["id"] for node in walk(truth) if isinstance(node.get("id"), str)}
     if truth.get("truth_id"):
         values.add(truth["truth_id"])
     return sorted(values)
+
+
+def checkpoint_id_scope(state: dict, contract: dict, kind: str) -> dict:
+    """Carry an explicit read boundary across revisions, including older checkpoints."""
+    scope = state["access_scope"]
+    allowed = set(scope["allowed_ids"])
+    denied = set(scope["denied_ids"])
+    restricted = scope.get("retain_allowed_ids", False) or bool(denied)
+    if not restricted:
+        previous_kind = state["contract_kind"]
+        previous_anchor = next((a for a in state["anchors"] if a["kind"] == previous_kind), None)
+        if previous_anchor is None:
+            raise SnapshotError("cannot determine the previous read scope without the contract anchor")
+        try:
+            content = Path(previous_anchor["path"]).read_bytes()
+        except OSError as exc:
+            raise SnapshotError("could not read the previous contract to verify its read scope") from exc
+        if hashlib.sha256(content).hexdigest() != previous_anchor["sha256"]:
+            raise SnapshotError("previous contract changed while checking its read scope")
+        previous_ids = truth_ids(yaml.safe_load(content), previous_kind)
+        restricted = allowed != set(previous_ids)
+    current = set(truth_ids(contract, kind))
+    if restricted:
+        return {"allowed_ids": sorted((current & allowed) - denied), "denied_ids": sorted(denied),
+                "retain_allowed_ids": True}
+    return {"allowed_ids": sorted(current), "denied_ids": []}
 
 
 def classify_risk(truth: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
@@ -446,7 +476,7 @@ def create_state(args: argparse.Namespace) -> int:
         "domain_assurance": domains,
         "anchors": anchors,
         "access_scope": {
-            "allowed_ids": truth_ids(contract),
+            "allowed_ids": truth_ids(contract, kind),
             "allowed_domains": [item["domain_id"] for item in domains],
             "denied_ids": [],
         },
@@ -777,6 +807,7 @@ def checkpoint_state(args: argparse.Namespace) -> int:
         assurance_snapshot = snapshot(assurance_path, output)
         anchors.append(anchor("assurance_evidence", assurance_snapshot))
 
+    id_scope = checkpoint_id_scope(state, contract, kind)
     previous = state["state_hash"]
     domains = domain_snapshot(contract, coverage, project_evidence)
     state["contract_kind"] = kind
@@ -785,9 +816,8 @@ def checkpoint_state(args: argparse.Namespace) -> int:
     state["domain_assurance"] = domains
     state["anchors"] = anchors
     state["access_scope"] = {
-        "allowed_ids": truth_ids(contract),
         "allowed_domains": [item["domain_id"] for item in domains],
-        "denied_ids": state.get("access_scope", {}).get("denied_ids", []),
+        **id_scope,
     }
     state["stage"]["required_gates"] = gates_for_stage(state["stage"]["current"])
     state["policy"]["max_turns_per_stage"] = config["execution"]["max_turns_per_stage"]

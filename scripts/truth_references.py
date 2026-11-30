@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, NamedTuple
 
 
@@ -36,22 +36,96 @@ class Reference(NamedTuple):
         return {"from_id": self.owner, "source": self.field, "to_id": target, "path": self.path}
 
 
-def iter_references(value: Any, owner: str | None = None, path: str = "") -> Iterator[Reference]:
+class ReferenceErrorLocation(NamedTuple):
+    owner: str | None
+    field: str
+    path: str
+
+    def record(self) -> dict[str, str | None]:
+        return {"from_id": self.owner, "source": self.field, "to_id": "<invalid reference>", "path": self.path}
+
+
+def reference_kind(key: Any) -> str | None:
+    if isinstance(key, str):
+        if key.endswith("_ref") or key == "supersedes":
+            return "single"
+        if key.endswith("_refs") or key == "editable_by":
+            return "list"
+    return None
+
+
+def stable_record_id(value: Any) -> str | None:
+    identifier = value.get("id") if isinstance(value, dict) else None
+    return identifier if isinstance(identifier, str) and identifier.strip() else None
+
+
+class Record(NamedTuple):
+    id: str
+    parent: str | None
+    path: str
+
+
+def iter_records(value: Any, parent: str | None = None, path: str = "") -> Iterator[Record]:
+    """Locate stable records. A declared reference holds targets, never record bodies."""
+    if isinstance(value, dict):
+        identifier = stable_record_id(value)
+        if identifier is not None:
+            yield Record(identifier, parent, path)
+            parent = identifier
+        for key, child in value.items():
+            if isinstance(key, str) and reference_kind(key) is None:
+                location = f"{path}.{key}" if path else key
+                yield from iter_records(child, parent, location)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from iter_records(child, parent, f"{path}[{index}]")
+
+
+def iter_truth_ids(document: dict[str, Any]) -> Iterator[str]:
+    """Include the document anchor; preserve duplicates for semantic validation."""
+    for record in iter_records(document):
+        yield record.id
+    root = document.get("truth_id")
+    if isinstance(root, str) and root.strip():
+        yield root
+
+
+def _reference_entries(value: Any, owner: str | None, path: str) -> Iterator[Reference | ReferenceErrorLocation]:
     if isinstance(value, list):
         for index, item in enumerate(value):
-            yield from iter_references(item, owner, f"{path}[{index}]")
+            yield from _reference_entries(item, owner, f"{path}[{index}]")
     elif isinstance(value, dict):
-        if isinstance(value.get("id"), str):
-            owner = value["id"]
+        owner = stable_record_id(value) or owner
         for key, child in value.items():
             if not isinstance(key, str):
                 continue
             location = f"{path}.{key}" if path else key
-            if (key.endswith("_ref") or key == "supersedes") and isinstance(child, str):
+            kind = reference_kind(key)
+            if kind is None:
+                yield from _reference_entries(child, owner, location)
+            elif kind == "single" and isinstance(child, str) and child.strip():
                 yield Reference(owner, key, child, location)
-            elif (key.endswith("_refs") or key == "editable_by") and isinstance(child, list):
+            elif kind == "list" and isinstance(child, list):
                 for index, target in enumerate(child):
-                    if isinstance(target, str):
-                        yield Reference(owner, key, target, f"{location}[{index}]")
+                    item_path = f"{location}[{index}]"
+                    if isinstance(target, str) and target.strip():
+                        yield Reference(owner, key, target, item_path)
+                    else:
+                        yield ReferenceErrorLocation(owner, key, item_path)
             else:
-                yield from iter_references(child, owner, location)
+                yield ReferenceErrorLocation(owner, key, location)
+
+
+def iter_references(value: Any, owner: str | None = None, path: str = "", *,
+                    on_error: Callable[[ReferenceErrorLocation], None] | None = None) -> Iterator[Reference]:
+    for entry in _reference_entries(value, owner, path):
+        if isinstance(entry, Reference):
+            yield entry
+        elif on_error is not None:
+            on_error(entry)
+
+
+def iter_reference_errors(value: Any, owner: str | None = None, path: str = "") -> Iterator[ReferenceErrorLocation]:
+    for entry in _reference_entries(value, owner, path):
+        if isinstance(entry, ReferenceErrorLocation):
+            yield entry

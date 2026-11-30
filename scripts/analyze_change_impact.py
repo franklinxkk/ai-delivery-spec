@@ -9,30 +9,53 @@ from typing import Any
 import yaml
 from change_package_contract import ChangeContractError, extract_seed_refs, load_yaml_mapping
 from cli_support import output_conflicts
+from truth_references import Reference, ReferenceErrorLocation, iter_records, iter_references
 
 
-def dependency_graph(document: dict[str, Any]) -> tuple[dict[str, set[str]], dict, list[dict]]:
+def nonempty_string(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def check_input_bounds(document: dict) -> None:
+    ancestors: set[int] = set()
+    visits = 0
+
+    def walk(value: Any):
+        nonlocal visits
+        if not isinstance(value, (dict, list)):
+            return
+        if id(value) in ancestors:
+            raise ChangeContractError("dependency input contains a recursive container")
+        visits += 1
+        if visits > 100_000:
+            raise ChangeContractError("dependency input exceeds 100000 containers; query a smaller slice")
+        ancestors.add(id(value))
+        children = value.values() if isinstance(value, dict) else value
+        for child in children:
+            walk(child)
+        ancestors.remove(id(value))
+
+    walk(document)
+
+
+def ledger_references(document: dict, key: str):
+    rows = document.get(key, [])
+    if not isinstance(rows, list):
+        raise ChangeContractError(key + " must be an array")
+    for index, row in enumerate(rows):
+        if (not isinstance(row, dict) or "from_id" not in row
+                or (row["from_id"] is not None and not nonempty_string(row["from_id"]))
+                or not all(nonempty_string(row.get(k)) for k in ("source", "path"))
+                or not isinstance(row.get("to_id"), str)):
+            raise ChangeContractError(f"{key}[{index}] needs from_id, source, to_id and path")
+        yield Reference(row["from_id"], row["source"], row["to_id"], row["path"])
+
+
+def _dependencies(document: dict[str, Any]):
     graph: dict[str, set[str]] = defaultdict(set)
     links: dict[tuple[str, str], list[str]] = defaultdict(list)
-    nodes: list[tuple[dict, str]] = []
-    visited: set[int] = set()
-
-    def walk(value: Any, location: str):
-        if isinstance(value, (dict, list)):
-            if id(value) in visited:
-                return
-            visited.add(id(value))
-            if len(visited) > 100_000:
-                raise ChangeContractError("dependency input exceeds 100000 containers; query a smaller slice")
-        if isinstance(value, dict):
-            nodes.append((value, location))
-            for key, child in value.items():
-                walk(child, f"{location}.{key}")
-        elif isinstance(value, list):
-            for index, child in enumerate(value):
-                walk(child, f"{location}[{index}]")
-    walk(document, "$")
-    ids = {node["id"] for node, _ in nodes if isinstance(node.get("id"), str) and node["id"].strip()}
+    check_input_bounds(document)
+    ids = {record.id for record in iter_records(document)}
     edges = document.get("edges", [])
     if not isinstance(edges, list):
         raise ChangeContractError("edges must be an array")
@@ -43,7 +66,7 @@ def dependency_graph(document: dict[str, Any]) -> tuple[dict[str, set[str]], dic
         links[tuple(sorted((left, right)))].append(location)
 
     for i, edge in enumerate(edges):
-        if not isinstance(edge, dict) or not all(isinstance(edge.get(k), str) and edge[k].strip() for k in ("from_id", "to_id")):
+        if not isinstance(edge, dict) or not all(nonempty_string(edge.get(k)) for k in ("from_id", "to_id")):
             raise ChangeContractError(f"edges[{i}] needs non-empty from_id/to_id")
         left, right = edge["from_id"], edge["to_id"]
         ids.update((left, right))
@@ -53,7 +76,7 @@ def dependency_graph(document: dict[str, Any]) -> tuple[dict[str, set[str]], dic
         if not isinstance(index, dict):
             raise ChangeContractError(name + " must be an object")
         for owner, refs in index.items():
-            if not isinstance(owner, str) or not isinstance(refs, list) or any(not isinstance(r, str) or not r.strip() for r in refs):
+            if not nonempty_string(owner) or not isinstance(refs, list) or not all(map(nonempty_string, refs)):
                 raise ChangeContractError(name + " needs string IDs and string arrays")
             ids.add(owner)
             for ref in refs:
@@ -62,22 +85,50 @@ def dependency_graph(document: dict[str, Any]) -> tuple[dict[str, set[str]], dic
     for item_id in ids:
         graph.setdefault(item_id, set())
     unresolved = []
-    for node, location in nodes:
-        owner = node.get("id")
-        if not isinstance(owner, str):
-            continue
-        for key, value in node.items():
-            if not isinstance(key, str) or not key.endswith(("_ref", "_refs")) or value is None:
-                continue
-            refs = [value] if key.endswith("_ref") else value
-            if not isinstance(refs, list) or any(not isinstance(ref, str) or not ref.strip() for ref in refs):
-                raise ChangeContractError(f"{location}.{key} must contain non-empty string references")
-            for ref in refs:
-                if ref in ids:
-                    connect(owner, ref, f"{location}.{key}")
-                else:
-                    unresolved.append({"owner": owner, "ref": ref, "location": f"{location}.{key}"})
-    return dict(graph), dict(links), unresolved
+    external = []
+
+    def diagnostic(ref: Reference):
+        return {"owner": ref.owner, "ref": ref.record()["to_id"], "source": ref.field, "location": f"$.{ref.path}"}
+
+    truth = document
+    if any(key in document for key in ("ledger_id", "edges", "forward_index", "reverse_index")):
+        # Ledger diagnostics are located records, not Product Truth reference arrays.
+        for ref in ledger_references(document, "unresolved_refs"):
+            unresolved.append(diagnostic(ref))
+        for ref in ledger_references(document, "unverified_external_refs"):
+            if not ref.external or not ref.valid_locator:
+                unresolved.append(diagnostic(ref))
+            else:
+                external.append(diagnostic(ref))
+        ledger_keys = {"edges", "forward_index", "reverse_index", "unresolved_refs", "unverified_external_refs"}
+        truth = {key: value for key, value in document.items() if key not in ledger_keys}
+
+    def reject_shape(error: ReferenceErrorLocation):
+        raise ChangeContractError(f"$.{error.path} must contain non-empty string references")
+
+    root = truth.get("truth_id")
+    if "truth_id" in truth:
+        if not nonempty_string(root):
+            raise ChangeContractError("truth_id must be a non-empty string")
+        ids.add(root)
+    for ref in iter_references(truth, root, on_error=reject_shape):
+        if ref.external and ref.valid_locator:
+            external.append(diagnostic(ref))
+        elif ref.external or ref.owner is None or ref.target not in ids:
+            unresolved.append(diagnostic(ref))
+        else:
+            connect(ref.owner, ref.target, f"$.{ref.path}")
+    # A root owner can appear only in diagnostics, without any resolved edges.
+    for records in (unresolved, external):
+        for record in records:
+            if record["owner"] is not None:
+                graph.setdefault(record["owner"], set())
+    return dict(graph), dict(links), unresolved, external
+
+
+def dependency_graph(document: dict[str, Any]) -> tuple[dict[str, set[str]], dict, list[dict]]:
+    graph, links, unresolved, _ = _dependencies(document)
+    return graph, links, unresolved
 
 
 def graph_from_truth(document: dict[str, Any]) -> dict[str, set[str]]:
@@ -89,7 +140,7 @@ def analyze(truth: dict, change: dict, max_depth: int = 4) -> dict:
     if not 0 <= max_depth <= 100:
         raise ChangeContractError("max-depth must be between 0 and 100")
     seeds = extract_seed_refs(change)
-    graph, links, unresolved = dependency_graph(truth)
+    graph, links, unresolved, external = _dependencies(truth)
     missing = sorted(set(seeds) - set(graph))
     parents: dict[str, str | None] = {seed: None for seed in seeds if seed in graph}
     distances = {seed: 0 for seed in parents}
@@ -129,6 +180,7 @@ def analyze(truth: dict, change: dict, max_depth: int = 4) -> dict:
         "missing_seed_refs": missing, "affected": affected,
         "coverage": {"max_depth": max_depth, "depth_truncated": bool(boundary),
                      "frontier_refs": boundary, "unresolved_refs": relevant_unresolved,
+                     "unverified_external_refs": [ref for ref in external if ref["owner"] in parents],
                      "unresolved_outside_slice_count": len(unresolved) - len(relevant_unresolved)},
         "authority": "candidate_only",
         "not_proven": ["complete consumer inventory", "semantic dependency", "change authorization", "implementation or acceptance"],
