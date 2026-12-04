@@ -17,7 +17,7 @@ CHANGELOG 只记录功能新增、行为修复、移除及兼容性影响，同�
 
 本地 Windows 沙箱可能限制 pytest 临时目录；这属于执行环境问题，不能记为产品失败或忽略测试。运行日志需明确环境和结果。
 
-实际浏览器检查另运行 `python maintainer/tools/test_review_example_browser.py --output <证据目录> --executable <Chromium路径>`，需已安装 Python Playwright 与相容浏览器。当前 37 项检查只验证本地模拟的业务/评审行为；不以脚本关键字或静态门禁代替执行。结果 JSON 记录被测 HTML 哈希，修改产物后需重验受影响行为。
+实际浏览器检查另运行 `python maintainer/tools/test_review_example_browser.py --output <证据目录> --executable <Chromium路径>`，需已安装 Python Playwright 与相容浏览器。本检查只验证教学样例本地模拟的业务与评审行为。结果 JSON 记录被测 HTML 哈希和实际检查项，修改产物后重验受影响行为。
 
 ## 删减与保留
 

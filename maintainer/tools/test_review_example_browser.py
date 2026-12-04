@@ -42,7 +42,7 @@ def main():
             check('loaded product mode', page.locator('#order-name').inner_text() == '001 · 水泵异响')
             initial = snapshot()
             page.locator('#example-guide summary').click()
-            check('example explains authority and tool boundary', 'REQ-X' in page.locator('#example-guide').inner_text()
+            check('example explains authority and tool boundary', 'REQ-REPAIR' in page.locator('#example-guide').inner_text()
                   and '不增加维修业务需求' in page.locator('#example-guide').inner_text())
             check('example links actual source document', page.locator('#example-guide a').get_attribute('href') == 'requirement.md')
             check('reading authority keeps business unchanged', snapshot() == initial)
@@ -84,7 +84,9 @@ def main():
             page.locator('#actor').select_option('lin')
             previous_tab=page.locator('[data-review-workspace]').get_attribute('data-review-active-tab')
             page.locator('#open-detail').click()
-            check('drawer context and breadcrumb sync', page.locator('[data-review-workspace]').get_attribute('data-review-current-context') == 'DRAWER-X' and '工单详情' in page.locator('#breadcrumb').inner_text())
+            check('drawer context and breadcrumb sync',
+                  page.locator('[data-review-workspace]').get_attribute('data-review-current-context') == 'DRAWER-X'
+                  and page.locator('#breadcrumb').inner_text().endswith(' / 工单 001 详情'))
             page.locator('[data-review-ref="RVP-DRAWER-CONFIRM"]').click()
             page.locator('#close-detail').click()
             check('closing overlay restores parent selection', page.locator('[data-review-ref="RVP-VIEW-SUBMIT"]').get_attribute('aria-current')=='true')

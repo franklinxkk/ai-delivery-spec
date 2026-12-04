@@ -222,6 +222,11 @@ def validate_acceptance_document(doc: object, path: Path, baseline: Path | None 
         for item in doc["items"]:
             if item["acceptance_ref"] not in defined:
                 add("ACCEPTANCE-BASELINE-AC", "在指定规格中找不到该验收条件的定义。", item["acceptance_ref"])
+            for requirement in item["requirement_refs"]:
+                if requirement not in defined:
+                    add("ACCEPTANCE-BASELINE-REQ",
+                        f"{item['id']} 引用的需求在指定规格中没有定义。请核对本次验收对象及规格范围。",
+                        requirement)
     if execution_denied(str(doc.get('environment', '')), doc.get('execution_type')):
         add("ACCEPTANCE-EXECUTION-CONFLICT", "execution_type 与环境中的未执行声明冲突；按实际执行修正，不升级证据等级")
     for message in validate_evidence_refs(doc, path, verify_local=baseline is not None):

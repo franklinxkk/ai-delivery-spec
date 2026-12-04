@@ -59,6 +59,7 @@ def bound_run(folder):
     baseline = folder / "baseline.md"
     baseline.write_bytes(raw.replace("\n", "\r\n").encode("utf-8"))
     doc["baseline_hash"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    doc["items"][0]["requirement_refs"] = ["REQ-REPAIR"]
     save(path, doc)
     return path, doc, baseline
 
@@ -77,6 +78,26 @@ def test_acceptance_matches_content_and_version_at_both_entries(tmp_path):
     baseline.write_text(baseline.read_text("utf-8") + "\nA material revision.", "utf-8")
     assert "ACCEPTANCE-BASELINE-HASH" in run_cli(cli, path, "--baseline", baseline).stdout
     assert not collect_acceptance_claims(Gate(), [path], baseline)
+
+
+def test_bound_acceptance_cannot_claim_a_requirement_only_mentioned_in_the_baseline(tmp_path):
+    path, doc, baseline = bound_run(tmp_path)
+    current = baseline.read_text("utf-8") + "\n本次不涉及 REQ-OTHER。\n"
+    baseline.write_text(current, "utf-8")
+    doc["baseline_hash"] = hashlib.sha256(current.encode("utf-8")).hexdigest()
+    doc["items"][0]["requirement_refs"].append("REQ-OTHER")
+    save(path, doc)
+
+    cli = "validators/validate_acceptance_run.py"
+    assert run_cli(cli, path).returncode == 0
+    result = run_cli(cli, path, "--baseline", baseline)
+    assert result.returncode == 1 and "ACCEPTANCE-BASELINE-REQ REQ-OTHER" in result.stdout
+    assert not collect_acceptance_claims(Gate(), [path], baseline)
+
+    doc["items"][0]["requirement_refs"].remove("REQ-OTHER")
+    save(path, doc)
+    assert run_cli(cli, path, "--baseline", baseline).returncode == 0
+    assert collect_acceptance_claims(Gate(), [path], baseline)
 
 
 def test_acceptance_legacy_and_undefined_criterion(tmp_path):
