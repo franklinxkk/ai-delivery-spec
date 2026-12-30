@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from cli_support import dependency_message, shell_command, input_error_detail
+from scan_requirement_ambiguity import prose_lines
 
 try:
     import yaml
@@ -64,6 +65,12 @@ EN_GUIDANCE = {
     "ROUTE-CYCLE-AMBIGUOUS": ("The current change/baseline cycle cannot be identified from the supplied references.", "Select the current cycle's existing artifacts, or clarify their baseline_version/target_version/change_ref relationship. An older acceptance is not evidence for a new change."),
     "ROUTE-PREREQUISITE": ("The target lacks a prerequisite in the selected scope and baseline cycle.", "Supply the current requirement and relevant review/baseline references. Existing documents may carry these declarations; no separate lifecycle file is required."),
     "STAGE-ANCHOR-MISSING": ("A required ADS semantic anchor is missing.", "Add the named ADS anchor and real content; headings may stay in the document language."),
+    "STAGE-BODY-EMPTY": ("No visible stage content was found.", "Check the actual Markdown body. Headings, comments and example blocks alone cannot demonstrate analysis."),
+    "STAGE-LOCATION": ("The check could not locate all parts of the analysis.", "Review the existing text. Keep your layout. Optional ADS comments can identify existing passages."),
+    "STAGE-SECTION-EMPTY": ("A located section has no visible content.", "Check the cited line and the original text. Correct the locator or supply the missing content."),
+    "EXPLORE-OPTIONS-TOO-FEW": ("Fewer than two distinct option bodies were located.", "Compare the proposed change with the cost of keeping the current process, deferring or another real option."),
+    "EXPLORE-OPT-OUT-MISSING": ("Could not locate the consequences of keeping or deferring the current approach.", "Review the existing comparison and retain its layout. Keeping the process as it is counts as an option."),
+    "EXPLORE-ASSUMPTION-MISSING": ("Could not locate the assumption behind the choice.", "Check the existing reasoning and how to test it. Keep existing references when using a register."),
     "STAGE-PLACEHOLDER": ("The artifact still contains placeholders.", "Replace each placeholder with evidence, an owned assumption or an owned UNK-* item."),
     "CLARIFY-P0-UNKNOWN": ("An open P0 unknown blocks the current stage.", "Close it, narrow scope, or set its real blocks_stage and reversal path."),
     "CLARIFY-P0-NOT-YET-BLOCKING": ("An open P0 unknown has not reached its blocking stage.", "Keep its owner and reversal path, and close it before blocks_stage."),
@@ -306,7 +313,7 @@ def contract_token(value: object) -> str:
     raw = _plain_cell(str(value or "")).casefold()
     match = re.fullmatch(r"[^()（）]*[（(]\s*`?([a-z_]+)`?\s*[）)]", raw)
     token = match[1] if match else raw.strip("`")
-    return {"待关闭": "open", "待确认": "open", "未关闭": "open", "待处理": "open",
+    return {"未决": "open", "待关闭": "open", "待确认": "open", "未关闭": "open", "待处理": "open",
             "partial": "open", "in_progress": "open", "部分关闭": "open", "部分解决": "open",
             "已搁置": "open", "搁置": "open", "deferred": "open",
             "已关闭": "closed", "已解决": "resolved", "已取代": "superseded"}.get(token, token)
@@ -517,33 +524,124 @@ def validate_resume(artifact: Artifact) -> list[dict[str, Any]]:
     return findings
 
 
-def gate_frame(artifact: Artifact) -> list[dict[str, Any]]:
+FRAME_HEADINGS = {
+    "problem_owner": r"谁遇到问题、谁对结果负责|受影响者与责任人|问题责任人|problem owner",
+    "pain_moment": r"发生在什么时刻|问题场景|痛点|pain moment|pain point",
+    "success_signal": r"何谓改善|成功信号|改善目标|success signals?",
+    "evidence_hypothesis": r"已知事实、证据与假设|证据与假设|事实与假设|evidence and hypotheses|evidence and assumptions",
+    "unknowns": r"未知项与风险|未知项|待核实事项|unknowns(?: and risks)?",
+    "next_step": r"下一步|后续行动|next steps?",
+}
+EXPLORE_HEADINGS = {
+    "problem_ref": r"问题与约束|问题背景|问题|problem(?: and constraints)?",
+    "options": r"选项比较|方案比较|方案对比|options?|comparison",
+    "opt_out": r"(?:OPT-000|维持现状|保留现状|不做|延后|status quo|do nothing|opt[- ]out)(?:[：:、 ].*)?",
+    "option": r"(?:OPT-[\w-]+|(?:方案|选项)\s*[一二三四五六七八九十\dA-Z]+|option\s+\w+)(?:[：:、 ].*)?",
+    "assumptions": r"可证伪假设|关键假设|假设|assumptions?",
+    "recommendation": r"推荐与取舍|推荐方案|推荐|建议|recommendations?(?: and trade.offs)?",
+    "next_validation": r"下一验证与停止条件|验证与停止条件|下一步验证|下一步|next validation|validation(?: and stop conditions)?",
+}
+
+
+def early_payload(lines: list[str]) -> str:
+    """A marker, a bare reference or a table header cannot stand in for its body."""
+    value = "\n".join(lines)
+    value = re.sub(r"(?m)^[^|\n]*\|.*\n[ \t|:]*---[ \t|:-]*$", "", value)
+    value = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+.*$|<[^>\n]+>|(?:ASM|OPT|UNK|SRC)-[A-Z0-9*-]+", "", value, flags=re.I)
+    value = re.sub(r"(?m)^[^：:\n]{1,32}[:：][ \t]*$", "", value)
+    return re.sub(r"[\W_]+", "", value).casefold()
+
+
+def locate_early(text: str, headings: dict[str, str]) -> dict[str, list[tuple[int, str]]]:
+    # Preserve line numbers and inline bodies. NUL cannot occur in a loaded artifact.
+    marked = re.sub(r"<!--\s*ADS:([\w-]+)(?:\s+[^>]*)?\s*-->",
+                    lambda m: "\0" + m[1].lower() + "\0", text, flags=re.I)
+    sections: dict[str, list[tuple[int, str]]] = {}
+    name, start, depth, body = "", 0, 0, []
+
+    def finish():
+        if name in headings:
+            sections.setdefault(name, []).append((start, early_payload(body)))
+
+    for number, line in enumerate(prose_lines(marked), 1):
+        for part in re.split(r"(\0[\w-]+\0)", line):
+            if not part.strip():
+                continue
+            if part.startswith("\0"):
+                finish()
+                name, start, depth, body = part.strip("\0"), number, 0, []
+                continue
+            title = re.match(r"^\s*(#{1,6})\s+(.+)", part)
+            if not title:
+                body.append(part)
+                continue
+            label = re.sub(r"^\d+(?:\.\d+)*[.、)]?\s+", "", title[2].strip(" #*"))
+            key = next((key for key, pattern in headings.items() if re.fullmatch(pattern, label, re.I)), "")
+            if name and not depth and not body and (not key or key == name):
+                depth = len(title[1])  # A marker before a translated heading identifies the same passage.
+            elif key or len(title[1]) <= depth or not depth:
+                finish()
+                name, start, depth, body = key, number, len(title[1]), []
+    finish()
+    return sections
+
+
+def gate_analysis(artifact: Artifact, profile: str) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
-    if artifact.kind != "problem_brief":
-        findings.append(finding("BLOCK", "STAGE-ARTIFACT-TYPE", artifact.path, "frame 需要 problem_brief", "使用 problem-brief-template.md。"))
-    require_anchors(artifact, ("problem_owner", "pain_moment", "success_signal", "evidence_hypothesis", "unknowns", "next_step"), findings)
-    if has_placeholder(artifact.text):
-        findings.append(finding("GAP", "STAGE-PLACEHOLDER", artifact.path, "问题简报仍含占位内容", "用事实、显式假设或未知项替换占位符。"))
+    expected = "problem_brief" if profile == "frame" else "solution_sketch"
+    stage = str(artifact.metadata.get("stage", profile)).strip().casefold()
+    if stage != profile or (artifact.confidence == "declared" and artifact.kind not in {expected, "stage_artifact"}):
+        findings.append(finding("BLOCK", "STAGE-ARTIFACT-TYPE", artifact.path,
+                                f"{profile} 与产物声明不符，预期 {expected}。", "核对所选文件和阶段，保留现有文档结构。"))
+    visible = prose_lines(artifact.text)
+    if not early_payload(visible):
+        findings.append(finding("BLOCK", "STAGE-BODY-EMPTY", artifact.path,
+                                "未找到可读的分析正文。", "核对原文，标题、注释和示例代码本身不能说明分析结果。"))
+        return findings + validate_resume(artifact)
+
+    headings = FRAME_HEADINGS if profile == "frame" else EXPLORE_HEADINGS
+    sections = locate_early(artifact.text, headings)
+    missing = [key for key in headings if key not in sections and key not in {"options", "option", "opt_out", "assumptions"}]
+    if missing:
+        code = "STAGE-NO-FRONTMATTER" if not sections and not artifact.metadata else "STAGE-LOCATION"
+        labels = "、".join(headings[key].split("|")[0] for key in missing)
+        issue = finding("GAP", code, artifact.path, f"本阶段结构检查未定位到{labels}，无法据此判断原文是否缺失。",
+                        "先在现有正文中人工核对，无需改写或补套模板。也可在对应段前加定位注释，例如 <!-- ADS:" + missing[0] + " -->。")
+        issue["message_en"], issue["fix_en"] = EN_GUIDANCE["STAGE-LOCATION"]
+        issue["message_en"] += " " + ", ".join(missing)
+        issue["cause_en"], issue["repair_example_en"] = issue["message_en"], issue["fix_en"]
+        findings.append(issue)
+    empty = [f"{key} @line {number}" for key, entries in sections.items() if key != "options" for number, body in entries if not body]
+    if empty:
+        issue = finding("GAP", "STAGE-SECTION-EMPTY", artifact.path, f"以下位置未读到正文：{', '.join(empty)}。",
+                        "核对所列位置，修正定位或补充实际内容。多余的空标记可以删除。")
+        issue["cause_en"] = issue["message_en"] = issue["message_en"] + " " + ", ".join(empty)
+        findings.append(issue)
+    text = "\n".join(visible)
+    if profile == "explore" and sections:
+        options = {body for _, body in sections.get("option", []) if body}
+        opt_out = {body for _, body in sections.get("opt_out", []) if body}
+        if not options or len(options | opt_out) < 2:
+            findings.append(finding("GAP", "EXPLORE-OPTIONS-TOO-FEW", artifact.path, "未定位到两个有不同正文的可比较选项。",
+                                    "先核对已有比较。一项改动和维持现状的代价即可构成比较，无需另造方案。"))
+        if "opt_out" not in sections:
+            findings.append(finding("GAP", "EXPLORE-OPT-OUT-MISSING", artifact.path, "未定位到维持现状、不做或延后的影响。", "先核对现有选项与取舍，保留原有结构。"))
+        if "assumptions" not in sections:
+            findings.append(finding("GAP", "EXPLORE-ASSUMPTION-MISSING", artifact.path, "未定位到影响推荐的假设。", "核对已有假设和验证办法，已有假设登记册时沿用其引用。"))
+    if profile == "explore" and re.search(r"竞品|competitor", text, re.I) and re.search(r"司法辖区|jurisdiction|文化|culture|本地化|合规适用", text, re.I):
+        if not re.search(r"DEC-COMPAT-|UNK-[A-Z0-9-]+", text, re.I):
+            findings.append(finding("GAP", "EXPLORE-COMPAT-UNDECIDED", artifact.path, "竞品做法存在地区/文化/合规适用性风险，但未登记决策或未知项", "仅在适用性确有风险时登记 DEC-COMPAT-* 或有责任人的 UNK-*；普通竞品比较无需机械新增。"))
+    if has_placeholder(text):
+        findings.append(finding("GAP", "STAGE-PLACEHOLDER", artifact.path, "分析仍含占位内容", "用事实、显式假设或未知项替换占位符。"))
     return findings + validate_resume(artifact)
+
+
+def gate_frame(artifact: Artifact) -> list[dict[str, Any]]:
+    return gate_analysis(artifact, "frame")
 
 
 def gate_explore(artifact: Artifact) -> list[dict[str, Any]]:
-    findings: list[dict[str, Any]] = []
-    if artifact.kind != "solution_sketch":
-        findings.append(finding("BLOCK", "STAGE-ARTIFACT-TYPE", artifact.path, "explore 需要 solution_sketch", "使用 solution-sketch-template.md。"))
-    require_anchors(artifact, ("problem_ref", "options", "assumptions", "recommendation", "next_validation"), findings)
-    if anchor_count(artifact.text, "option") < 2:
-        findings.append(finding("BLOCK", "EXPLORE-OPTIONS-TOO-FEW", artifact.path, "方案探索至少需要两个可比较选项", "为每个选项补结果、代价/风险和最小验证。"))
-    if not anchor_count(artifact.text, "opt_out"):
-        findings.append(finding("GAP", "EXPLORE-OPT-OUT-MISSING", artifact.path, "未显式比较“不做/延后/维持现状”", "增加 <!-- ADS:opt_out --> 选项，避免默认把做功能当成唯一答案。"))
-    if "ASM-" not in artifact.text:
-        findings.append(finding("GAP", "EXPLORE-ASSUMPTION-MISSING", artifact.path, "未登记可证伪假设", "对会影响推荐的假设使用 ASM-*，注明验证方法、责任人和状态。"))
-    applicability_risk = re.search(r"竞品|competitor", artifact.text, re.I) and re.search(r"司法辖区|jurisdiction|文化|culture|本地化|合规适用", artifact.text, re.I)
-    if applicability_risk and not re.search(r"DEC-COMPAT-|UNK-[A-Z0-9-]+", artifact.text, re.I):
-        findings.append(finding("GAP", "EXPLORE-COMPAT-UNDECIDED", artifact.path, "竞品做法存在地区/文化/合规适用性风险，但未登记决策或未知项", "仅在适用性确有风险时登记 DEC-COMPAT-* 或有责任人的 UNK-*；普通竞品比较无需机械新增。"))
-    if has_placeholder(artifact.text):
-        findings.append(finding("GAP", "STAGE-PLACEHOLDER", artifact.path, "方案草图仍含占位内容", "用选项、证据、假设或未知项替换占位符。"))
-    return findings + validate_resume(artifact)
+    return gate_analysis(artifact, "explore")
 
 
 def gate_clarify(artifact: Artifact, has_decision_sidecar: bool = False) -> list[dict[str, Any]]:
@@ -617,7 +715,11 @@ def validate_assumption_sidecar(sidecar: Artifact, solution: Artifact) -> list[d
             findings.append(finding("GAP", "STAGE-PLACEHOLDER", sidecar.path, f"{row_id} 仍含占位内容", "填入可证伪陈述、阈值、责任人和失败动作。"))
     if len(ids) != len(set(ids)):
         findings.append(finding("BLOCK", "ASM-ID-DUPLICATE", sidecar.path, "假设寄存器存在重复 ID", "为每个假设保留唯一 ASM-*。"))
-    solution_refs = {item.upper() for item in re.findall(r"ASM-[A-Z0-9-]+", solution.text, re.I)}
+    solution_refs = {item.upper() for item in re.findall(r"ASM-[A-Z0-9-]+", "\n".join(prose_lines(solution.text)), re.I)}
+    if not solution_refs:
+        findings.append(finding("GAP", "EXPLORE-ASSUMPTION-MISSING", solution.path,
+                                "已提供假设登记册，但未定位到方案正文中的 ASM-* 引用。",
+                                "核对哪些现有假设影响方案，引用对应编号。若无关联，移除本次检查中多传的登记册。"))
     missing = sorted(solution_refs - set(ids))
     if missing:
         findings.append(finding("BLOCK", "ASM-REGISTER-UNBOUND", sidecar.path, f"方案草图引用了未登记假设：{', '.join(missing)}", "补入寄存器，或移除无效引用。"))
@@ -641,7 +743,7 @@ def result(profile: str, findings: list[dict[str, Any]], artifacts: list[Artifac
         "profile": profile,
         "output_language": "en-US" if english else "zh-CN",
         "summary": {"blockers": blocks, "p0_unknowns": p0, "gaps": gaps, "findings": len(findings)},
-        "coverage": ("Deterministic stage structure, ADS anchors and checkpoint hashes; not business correctness or approval" if english else "确定性阶段产物结构、稳定锚点和断点哈希；不判断业务正确性，不替代责任人评审"),
+        "coverage": ("Stage structure, located content and checkpoint hashes. Business correctness and approval require separate review." if english else "检查阶段产物结构、可定位的正文和断点哈希。业务正确性和批准情况仍需另行核实。"),
         "not_proven": (["customer/domain correctness", "solution value", "implementation/runtime behavior", "real acceptance"] if english else ["客户/领域正确性", "方案价值", "实现与运行时行为", "真实验收"]),
         "retry_command": retry_command(profile, "en-US" if english else "zh-CN", [item.path for item in artifacts]),
         "metrics": {"artifact_count": len(artifacts), "artifact_kinds": [item.kind for item in artifacts]},
@@ -682,8 +784,9 @@ def run_gate(args: argparse.Namespace) -> int:
         if not findings:
             findings.append(finding("BLOCK", "GATE-MISSING-INPUT", Path("<artifact>"), f"profile={args.profile} 至少需要一个 --artifact", "提供该阶段的主产物。"))
     else:
-        primary = next((item for item in artifacts if item.stage == args.profile), artifacts[0])
-        if primary.path.suffix.casefold() in {".md", ".markdown"} and not primary.metadata:
+        candidates = [item for item in artifacts if item.kind not in {"assumption_register", "decision_record"}]
+        primary = next((item for item in candidates if item.stage == args.profile), (candidates or artifacts)[0])
+        if args.profile == "clarify" and primary.path.suffix.casefold() in {".md", ".markdown"} and not primary.metadata:
             findings.append(finding("BLOCK", "STAGE-NO-FRONTMATTER", primary.path, FRONTMATTER_REQUIRED_MESSAGE, FRONTMATTER_REQUIRED_FIX))
         elif args.profile == "frame":
             findings.extend(gate_frame(primary))
@@ -707,6 +810,10 @@ def run_gate(args: argparse.Namespace) -> int:
     if language == "auto":
         language = str(primary.metadata.get("document_language", "zh-CN")) if artifacts else "zh-CN"
     code, payload = result(args.profile, findings, artifacts, language)
+    invalid = any(f["code"] == "STAGE-PARSE" for f in findings)
+    payload["exit_code"] = code
+    payload["assessment"] = {"kind": "input_error" if invalid else "static_check",
+                             "label": ("Stage check only" if language.casefold().startswith("en") else "仅检查阶段材料")}
     payload["retry_command"] = retry_command(args.profile, payload["output_language"], args.artifact)
     english = language.casefold().startswith("en")
     if args.format == "json":

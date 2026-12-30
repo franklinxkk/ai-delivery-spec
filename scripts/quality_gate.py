@@ -10,8 +10,12 @@ than a hidden default dependency of this static gate.
 from __future__ import annotations
 
 import argparse
+import csv
+import io
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -44,7 +48,7 @@ VALIDATOR_DIR = SCRIPT_DIR / "validators"
 if str(VALIDATOR_DIR) not in sys.path:
     sys.path.insert(0, str(VALIDATOR_DIR))
 
-from scan_prototype_css import scan as scan_prototype_css
+from scan_prototype_css import MIN_FONT_PX, scan as scan_prototype_css
 from validate_acceptance_run import execution_environment, acceptance_results, summarize_acceptance_claims
 LEVELS = ("L0", "L1", "L2", "L3", "L4")  # Legacy specialized-tool compatibility only.
 from validators.validate_prd_semantics import run_semantic_checks
@@ -87,6 +91,9 @@ def not_proven_for(gate: "Gate", language: str = "zh-CN") -> list[str]:
     """Keep static-gate boundaries honest while closing claims backed by valid ARUN evidence."""
     english = language.casefold().startswith("en")
     items = list(NOT_PROVEN_BY_STATIC_GATE_EN if english else NOT_PROVEN_BY_STATIC_GATE)
+    if gate.metrics.get("static_report", {}).get("applied"):
+        return [items[0], "The stated purpose, report figures, metric definitions, final rendering and generation workflow"
+                if english else "用途依据的内容、报告数值和口径、最终呈现及生成流程仍须核对", items[4]]
     if gate.metrics.get("prototype_browser_evidence"):
         items.remove(NOT_PROVEN_BY_STATIC_GATE_EN[1] if english else NOT_PROVEN_BY_STATIC_GATE[1])
         items.append(
@@ -101,6 +108,19 @@ def not_proven_for(gate: "Gate", language: str = "zh-CN") -> list[str]:
             if english else
             "已提供 ARUN 的执行/签收声明及可解析引用；本命令未独立核实执行与签署真实性，记录外验收范围也未证明"
         )
+    if gate.metrics.get("acceptance_receipt_scope"):
+        items.append("Check the receipt against the actual object and action in acceptance_receipt_scope." if english else
+                     "按 acceptance_receipt_scope 回查原件的对象与动作。编号差异是复核线索，摘要匹配不证明内容正确。")
+    for row in gate.metrics.get("acceptance_outstanding", []):
+        label = "Acceptance not established" if english else "尚未证实接受"
+        items.append(f"{label} · {row['baseline']} / {row['ac']} · " + ", ".join(row["records"]))
+    unbound = gate.metrics.get("acceptance_unbound_runs")
+    if unbound:
+        items.append(("No PRD comparison for these records: " if english else "以下记录未与当前规格比对：") + ", ".join(unbound))
+    for path, pairs in gate.metrics.get("acceptance_unchecked_pairs", {}).items():
+        note = ("No explicit mapping located. Check these AC/requirement pairs against the specification"
+                if english else "未定位到明确的机器映射，未核对以下验收条件与需求的对应关系，请对照原规格确认")
+        items.append(f"{note} ({Path(path).name}) " + ", ".join(pairs))
     return items
 
 
@@ -146,6 +166,10 @@ FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
     "ACCEPTANCE-NO-EXECUTION": ("接受结论没有任何已执行项支持。", "保留 pending，实际执行后记录结果和证据；把项目改成可选不能替代执行。"),
     "ACCEPTANCE-RESULT-MISSING": ("失败或阻塞只有标签，没有实际结果。", "填写观察到的失败结果或不能执行的原因；不要把未执行改成通过。"),
     "ACCEPTANCE-DUPLICATE-RUN": ("多个文件声明同一验收运行编号，记录身份不明确。", "核对引用的是哪次真实执行；同一次执行只提供权威记录，不同执行使用不同编号并同步引用。"),
+    "ACCEPTANCE-BASELINE-MAPPING": ("记录中的验收条件与需求不符合规格中的明确对应关系。", "对照所列验收项和规格关联，核实当时实际执行的需求。范围改变时请保留原记录并复验。"),
+    "ACCEPTANCE-BASELINE-REQ": ("验收记录引用的需求在本次规格中没有定义。", "核对记录中的需求编号及所选规格。范围外说明和引用不能代替定义。"),
+    "ACCEPTANCE-BASELINE-AC": ("验收记录引用的验收条件在本次规格中没有定义。", "核对记录中的验收编号及所选规格，按真实场景修正引用。"),
+    "ACCEPTANCE-BASELINE-HASH": ("验收记录缺少规格摘要或摘要与本次内容不一致。", "找回执行时的规格及记录核实适用性，不能用新摘要覆盖历史证据。"),
     "GATE-MISSING-INPUT": (
         "所选门禁缺少必需输入。",
         "按 finding 指示补充对应的 --requirement、--prd、--prototype、--inventory 或 --manifest 参数。",
@@ -192,6 +216,10 @@ FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         "可见规则中的比较符未安全编码，浏览器会把部分公式误解析为标签并吞掉文字。",
         "把正文中的 < 和 > 分别写为 &lt; 和 &gt;，或通过 textContent 安全写入；随后在浏览器中逐字核对 PRD 规则。",
     ),
+    "PROTO-CSS-UNREADABLE-TYPE-SCALE": (
+        f"字号声明低于原型检查阈值 {MIN_FONT_PX:g}px。实际显示大小需在浏览器确认。",
+        "按 ref 找到文字，在目标视口核对生效样式和计算字号。若确实过小，改用项目的正文字号，再复查显示效果。",
+    ),
     "PROTO-CSS-IMPORTANT-POLLUTION": (
         "!important 表明级联覆盖；静态声明本身不能证明功能或可用性损坏。",
         "按 ref 核对命中元素、覆盖范围及默认、错误、焦点、隐藏状态；保留合理覆盖，只修有证据的干扰，并记录浏览器结果。",
@@ -220,6 +248,8 @@ FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         "状态机表的当前状态/下一状态列写入了 API/FLD/ACT 等工程 ID，状态语义被污染。",
         "状态列只写业务状态名（如 draft、active）；工程 ID 移回动作/规则/接口列或附录。",
     ),
+    "RESULT-INPUT": ("无法比对本次结果。", "提供两个不同的 UTF-8 文件。CSV 逐行比对，JSON 须为数组或对象且键唯一。"),
+    "RESULT-MISMATCH": ("实读与预期不同。", "核对首次不同的位置和两侧数量，回到原决定与实际输出排查，保留原例复跑。"),
     "PRD-DUPLICATE-STABLE-ID-DEFINITION": (
         "同一个稳定 ID 在一个或多个权威定义表中被重复定义，开发与测试无法判断哪一行生效。",
         "只保留一处定义；其他位置改为引用，确属不同对象时分配新的稳定 ID。",
@@ -280,6 +310,8 @@ FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         "同一 UNK-* 在权威未知项清单中重复定义，可能产生不同责任、优先级或阻断结论。",
         "只保留一条结构化未知项记录；正文、评审态和 handoff 只引用该 ID。",
     ),
+    "PRD-CONFIRMED-DECISION-CONFLICT": ("同一范围内已有互斥的确认决定。", "核对原件、对象和适用时间，不能按行序覆盖。"),
+    "PRD-DECISION-SOURCE-UNVERIFIED": ("未能核对决定来源或所引条款。", "回查原件是否可达、条款及批复内容，保留已确认和未核的区别。"),
     "PRD-CONFIRMED-DECISION-NO-AUTHORITY": (
         "已确认 DEC-* 没有具名决策人或可复核权威来源。",
         "补充用户/责任人确认或 SRC/EVD 证据；模型推断、竞品做法和原型观察保持待确认。",
@@ -393,9 +425,10 @@ FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         "核对现有基线，补跑缺失 AC，记录 actual_result、evidence_refs 和实际环境；模拟结果不补浏览器覆盖，执行记录与最终验收签署分别判断。",
     ),
     "PROTO-UNHANDLED-ACTION": (
-        "原型动作没有可观察的分发路径。",
-        "将 data-action 绑定到唯一处理器，并产生页面、弹窗、状态或数据结果。",
+        "静态检查未识别该动作绑定，请核对控件与处理器。",
+        "先实际操作控件核对结果。可识别唯一 ID 的直接监听和同一代码块内的 const 引用。已有监听时核对目标和作用范围，避免重复注册。",
     ),
+    "PROTO-FORWARDED-PAGE-UNCHECKED": ("入口指向本地页面，目标页未纳入本次检查。", "单独检查所列目标页及依赖，再在浏览器核对跳转条件和传值。"),
     "PROTO-ORPHAN-HANDLER": (
         "注册处理器尚未与静态可识别入口或本次运行证据对应；可能动态生成，也可能确实遗漏。",
         "先从真实页面打开对应浮层，核对动态 data-action 控件及本次基线证据；确认入口缺失才恢复，确认无用或获准删除才移除处理器。控件可见不等于提交验证通过。",
@@ -613,6 +646,7 @@ PREFIX_GUIDANCE: tuple[tuple[str, str, str], ...] = (
     ("ACCEPTANCE-", "验收执行记录无效或与其结论矛盾。", "按 acceptance-run schema 修复执行环境、实际结果、证据、缺陷和签署结论。"),
     ("PROTO-REVIEW-STEP-ANCHOR", "评审 STEP 与其人类工作包 DOM 锚点不唯一或未闭合。", "让每个 manifest STEP 恰好绑定一个同 ID 的 data-review-step 与 manifest.dom_anchor；移除幽灵或重复工作包。"),
     ("PROTO-REVIEW-LENS-", "角色镜头只有外观或内容标签，没有形成真实可达的角色投影。", "读取 data-review-role 并更新根容器 data-review-active-role；保留关联角色入口并用浏览器证据验证。"),
+    ("PROTO-STATIC-CONFLICT", "静态声明与页面结构不符。", "核对交付对象；交互页移除 --static-report，空白报告请提供正文。"),
     ("PROTO-CSS-", "CSS 污染可能隐藏或破坏交互状态。", "移除全局 !important 污染，并将可见性规则限制在所属组件和 data-state。"),
     ("PROTO-", "原型缺少可测试交互或状态合同。", "使用稳定 data-testid/data-action/data-state/data-field 和可见结果修复对应元素。"),
     ("PRD-", "PRD 缺少当前交付阶段所需的需求合同。", "按引用位置补齐经确认的规则、稳定 ID、异常和验收，不得发明值。"),
@@ -637,6 +671,10 @@ EN_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
         "Only transient feedback was recognized; fulfillment of the specified outcome remains unproven.",
         "Check the action's visible result. Explain when feedback alone is intended; inspect actual effects and subsequent reads when writes are required. A success toast is not write evidence, and read-only features need no added persistence.",
     ),
+    "PROTO-CSS-UNREADABLE-TYPE-SCALE": (
+        f"The declared font size is below the {MIN_FONT_PX:g}px prototype check threshold. Verify the rendered size in the browser.",
+        "Locate the text at ref and inspect the winning style and computed font size at the target viewport. If too small, use the project's body text size and recheck.",
+    ),
     "PROTO-CSS-IMPORTANT-POLLUTION": (
         "An !important declaration overrides the cascade; its presence alone does not prove a functional or usability defect.",
         "Review matched elements, scope and default/error/focus/hidden states at ref. Keep justified overrides, fix evidenced interference, and record browser results.",
@@ -649,6 +687,10 @@ EN_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
     "ACCEPTANCE-NO-EXECUTION": ("Acceptance has no executed items to support it.", "Keep pending until actual execution is recorded; making items optional does not execute them."),
     "ACCEPTANCE-RESULT-MISSING": ("A failed or blocked item has no observed outcome.", "Record the actual failure or blocking reason; do not mark an unexecuted item as passed."),
     "ACCEPTANCE-DUPLICATE-RUN": ("Different files claim the same run identity.", "Resolve the authoritative record for this execution; separate executions need separate IDs and updated references."),
+    "ACCEPTANCE-BASELINE-MAPPING": ("The AC and requirement do not match the declared mapping.", "Compare this item's executed scope with the specification. Keep the original record and retest if the scope changed."),
+    "ACCEPTANCE-BASELINE-REQ": ("The referenced requirement is undefined in this specification.", "Check the requirement ID and baseline. An exclusion or reference does not define a requirement."),
+    "ACCEPTANCE-BASELINE-AC": ("The referenced acceptance criterion is undefined in this specification.", "Check the AC and baseline against the executed scenario."),
+    "ACCEPTANCE-BASELINE-HASH": ("The baseline hash is missing or differs from the supplied specification.", "Recover the original baseline and verify applicability. Preserve the historical digest."),
     "PROTO-BROWSER-EVIDENCE-INCOMPLETE": ("Current prototype version, ACs and browser results are not fully matched.", "Check the existing baseline and execute missing ACs in a browser. Record actual outcomes, references and environment; simulation does not fill browser coverage, and execution is separate from sign-off."),
     "GATE-MISSING-INPUT": ("The selected gate is missing a required input.", "Provide the input named by the finding and rerun the same command."),
     "GATE-NOT-FILE": ("An input path is not a readable file.", "Correct the path, confirm the file exists, and rerun the same command."),
@@ -670,6 +712,8 @@ EN_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
     "SPEC-UNKNOWN-STATUS-UNLOCATED": ("The parser cannot locate the status of an existing unknown.", "Review the named row and column meaning; keep the gap instead of assuming the status is absent or closed."),
     "PROTO-DYNAMIC-DECLARATIONS": ("JS declarations were found without resolved template or DOM bindings.", "Verify the candidate IDs, rendered behavior and metric definitions; retain unresolved candidates until the relevant evidence exists."),
     "PRD-DUPLICATE-UNKNOWN-DEFINITION": ("One UNK-* has multiple authoritative definitions.", "Keep one structured record and make every other projection reference that ID."),
+    "PRD-CONFIRMED-DECISION-CONFLICT": ("Incompatible confirmed decisions share a scope.", "Check the original decision, scope and effective date before applying either."),
+    "PRD-DECISION-SOURCE-UNVERIFIED": ("The cited decision or clause could not be verified.", "Check the original source and its application to this decision."),
     "PRD-CONFIRMED-DECISION-NO-AUTHORITY": ("A confirmed DEC-* has no accountable human or authoritative source.", "Bind a named decision or SRC/EVD evidence; keep model inference, competitor patterns, and prototype observations pending."),
     "PRD-AC-NOT-FALSIFIABLE": ("An AC-* lacks executable dual results, a counterexample, or evidence.", "Specify precondition, action/input, visible result, domain result, negative/boundary path, and evidence."),
     "PRD-REPRESENTATION-GAP": ("An error or trace value has no declared carrier and may be mistaken for persistent business data.", "Classify it as persistent business data, transient response, audit/log data, or a derived projection; register an unknown when undecided."),
@@ -703,7 +747,10 @@ EN_FINDING_GUIDANCE: dict[str, tuple[str, str]] = {
     "PROTO-INSECURE-REMOTE-IFRAME": ("The remote iframe uses plaintext HTTP.", "Use HTTPS or replace the embed with an explicit external navigation/fallback path."),
     "PROTO-REMOTE-IFRAME-UNDECLARED": ("The remote iframe lacks ownership, fallback or browser-security attributes.", "Add data-integration-ref, data-fallback, title, sandbox and referrerpolicy."),
     "PROTO-REMOTE-IFRAME-UNVERIFIED": ("The remote iframe is declared but its runtime content and availability remain unverified.", "Execute a browser ARUN-* in the target network and role session, including fallback evidence."),
-    "PROTO-UNHANDLED-ACTION": ("A prototype action has no observable dispatch path.", "Bind the data-action to one handler and produce a visible page, modal, state or data result."),
+    "RESULT-INPUT": ("Invalid comparison pair.", "Provide two distinct UTF-8 CSV files or two JSON objects/arrays."),
+    "RESULT-MISMATCH": ("Output differs.", "Verify the first difference against the original decision and rerun the same input."),
+    "PROTO-UNHANDLED-ACTION": ("No static binding was recognized for this action.", "Try the control in the browser. Unique ID lookups can be direct or held in a same-block const. Check the target and scope before adding another listener."),
+    "PROTO-FORWARDED-PAGE-UNCHECKED": ("The entry forwards to an unchecked local page.", "Check the target with its dependencies and verify routing and parameters in a browser."),
     "PROTO-ORPHAN-HANDLER": ("A registered handler is not yet matched to a static control or current runtime evidence; it may be dynamic or missing.", "Open its real page or overlay and verify the dynamic data-action control against this baseline. Restore only a confirmed missing entry; remove only confirmed unused or approved retired handlers. Visibility is not submission acceptance."),
     "PROTO-UNREACHABLE-VIEW": ("A hidden page, modal or drawer has no statically discoverable route.", "Check dynamic entry points and actually open it first. Repair a confirmed missing route; remove only a confirmed unneeded and approved surface. Static absence alone does not prove it is dead."),
     "PROTO-REVIEW-UIACTION-NAMESPACE": ("A review-only UI action uses the business ACT-* namespace.", "Rename it to UIACT-REVIEW-* without changing business state or data."),
@@ -794,6 +841,7 @@ EN_PREFIX_GUIDANCE: tuple[tuple[str, str, str], ...] = (
     ("ACCEPTANCE-", "The acceptance record is invalid or contradicts its conclusion.", "Repair execution context, actual results, evidence, defects and sign-off against the schema."),
     ("PROTO-REVIEW-STEP-ANCHOR", "A review STEP is not uniquely bound to its human work-packet DOM root.", "Bind every manifest STEP to exactly one matching data-review-step and manifest.dom_anchor; remove orphan or duplicate packets."),
     ("PROTO-REVIEW-LENS-", "A role lens has labels or styling but no reachable role projection.", "Read data-review-role, update data-review-active-role on the workspace root, retain related-role navigation and verify it in a browser."),
+    ("PROTO-STATIC-CONFLICT", "The static declaration conflicts with the document.", "Provide report content or check interactive pages without --static-report."),
     ("PROTO-CSS-", "CSS pollution may hide or break interactive state.", "Scope visibility styles to their component and data-state; remove global !important pollution."),
     ("PROTO-", "The prototype lacks a testable interaction or state contract.", "Repair the referenced element using stable data-testid/data-action/data-state/data-field and a visible result."),
     ("PRD-", "The PRD lacks a requirement contract needed at this stage.", "Complete confirmed rules, stable IDs, exceptions and acceptance at the referenced location; do not invent values."),
@@ -891,6 +939,7 @@ REPAIR_EXAMPLES: tuple[tuple[str, str], ...] = (
     ("SPEC-REVIEW-LOCATION", "例如先查看现有表格的「模块／调整后行为／验收」列；其他命名人工核对即可。可就地加定位标记，不新增同义章节或授权记录。"),
     ("SPEC-EMPTY-SECTION", "例如「验收」列只有表头时，在原单元格补实际可观察结果；不要为填满表格编造已定规则。"),
     ("PROTO-INLINE-NATIVE-COLLISION", "例如把关闭抽屉绑定到 app.closeDrawer 或 addEventListener；不能不加核对地换成可能关闭浏览器窗口的 window.close。form 同样须明确指向应用函数；修复后点击原入口核对结果。"),
+    ("PROTO-CSS-UNREADABLE-TYPE-SCALE", "例如数值旁的小字，先核对实际字号，再调整对应样式，确认放大后数字和单位仍能完整显示。"),
     ("PROTO-CSS-IMPORTANT-POLLUTION", '例如 [aria-invalid="true"] 的错误边框覆盖：核对非法输入变红、纠正后恢复及焦点 outline 仍可见；据实际影响决定保留或调整。'),
     ("SPEC-OPEN-DECISION", "分期期数未决时，合同查询可继续；付款计划生成保持受阻，等待原约定或授权决定。不能默认一期。"),
     ("SPEC-CONTENT-", "先核对原句是否已回答所问边界；若已在引用规则中写清，记录该位置；若未决定，保留未知及影响范围。"),
@@ -917,7 +966,7 @@ REPAIR_EXAMPLES: tuple[tuple[str, str], ...] = (
     ("PROTO-NO-REGION-ANCHOR", "<section data-testid=\"region-REG-COURSE-FILTERS\">...</section>"),
     ("PROTO-BROWSER-EVIDENCE", "python scripts/ai_delivery_spec_cli.py gate --profile prototype --prototype app.html --level L3 --acceptance-run acceptance/ARUN-PROTOTYPE-001.yaml"),
     ("PROTO-DYNAMIC-ANCHOR", "在模板源码直接写 data-action=\"ACT-COURSE-SAVE\"，不要用 'data-' + 'action' 拼接。"),
-    ("PROTO-UNHANDLED-ACTION", "actionRegistry['ACT-COURSE-SAVE'] = saveCourse，并让处理器更新 data-state 或页面数据。"),
+    ("PROTO-UNHANDLED-ACTION", "<button id=\"save\" data-action=\"ACT-SAVE\">保存</button> 对应 document.querySelector('#save').addEventListener('click', save)。完整例见 examples/action-binding.html，核对实际保存结果。"),
     ("PROTO-ORPHAN-HANDLER", "例如 ACT-COURSE-SAVE 在打开编辑抽屉后才生成：先记录真实入口、动作标识与当前文件证据；未找到时再查遗漏或获准删除，不补隐藏假控件。"),
     ("PROTO-UNREACHABLE-VIEW", "先从详情入口实际打开隐藏抽屉；若证实缺路由，再让 ACT-DETAIL-OPEN 打开 drawer-VIEW-DETAIL，已有动态路径不必重建。"),
     ("PROTO-REVIEW-UIACTION-NAMESPACE", "把 data-action=\"ACT-REVIEW-TOGGLE\" 改为 data-action=\"UIACT-REVIEW-TOGGLE\"。"),
@@ -943,6 +992,7 @@ def english_repair_example_for(code: str) -> str:
         ("SPEC-REVIEW-LOCATION", "Locate the existing Module / After / Acceptance columns. Review other labels manually or add an in-place locator; do not add duplicate sections or authorization records."),
         ("SPEC-EMPTY-SECTION", "If an Acceptance column only has a header, add the actual observable result in that cell; do not invent a settled rule to fill it."),
         ("PROTO-INLINE-NATIVE-COLLISION", "For example, bind drawer closing to app.closeDrawer or addEventListener; do not blindly substitute window.close, which may close the browser window. Likewise, form must explicitly refer to the application function. Click the original control after repair."),
+        ("PROTO-CSS-UNREADABLE-TYPE-SCALE", "For a small unit label, check the computed size and verify that both the number and unit still fit after resizing."),
         ("PROTO-CSS-IMPORTANT-POLLUTION", 'For an [aria-invalid="true"] border override, verify the invalid border, correction/reset and visible focus outline; keep or adjust it based on the observed effect.'),
         ("SPEC-OPEN-DECISION", "If installment terms are undecided, contract lookup can proceed; payment-plan generation waits for the agreement or authorized decision. Do not default to one installment."),
         ("SPEC-CONTENT-", "If a referenced rule already answers the question, record its location; otherwise retain the unknown and its dependent scope."),
@@ -950,7 +1000,7 @@ def english_repair_example_for(code: str) -> str:
         ("PRD-DUPLICATE-STABLE-ID-DEFINITION", "Keep one VIEW-RISK-LIST-001 definition row; elsewhere write 'See VIEW-RISK-LIST-001' instead of defining it again."),
         ("PRD-MODULE-SLICE", "Complete MOD-AUTH-001 with goal, paths, VIEW/FLD/ACT, RULE/STATE, METRIC, recovery, AC and UNK references."),
         ("PROTO-NO-REGION-ANCHOR", '<section data-testid="region-REG-COURSE-FILTERS">...</section>'),
-        ("PROTO-UNHANDLED-ACTION", "Bind actionRegistry['ACT-COURSE-SAVE'] = saveCourse and update a visible data-state or page value."),
+        ("PROTO-UNHANDLED-ACTION", "See examples/action-binding.html. Check the unique DOM target and its effect before adding another listener."),
         ("PROTO-ORPHAN-HANDLER", 'If ACT-COURSE-SAVE is generated when the edit drawer opens, record that real path, action and current file evidence first. Investigate absence or approved removal only if still missing; do not add hidden fake controls.'),
         ("PROTO-UNREACHABLE-VIEW", 'Try the real detail entry first. Only if its route is missing, wire ACT-DETAIL-OPEN to drawer-VIEW-DETAIL; do not duplicate an existing dynamic path.'),
         ("PROTO-REVIEW-UIACTION-NAMESPACE", 'Rename data-action="ACT-REVIEW-TOGGLE" to data-action="UIACT-REVIEW-TOGGLE".'),
@@ -1101,6 +1151,12 @@ def _module_slices(raw: str) -> dict[str, str]:
 
 
 class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
+    progress = False
+
+    def checkpoint(self, path: Path, **record) -> None:
+        if self.progress:
+            print("ADS:" + json.dumps({"artifact": str(path), **record}), file=sys.stderr, flush=True)
+
     def __init__(self) -> None:
         self._cache: dict[Path, str] = {}
         self._input_errors: dict[Path, InputReadError] = {}
@@ -1110,6 +1166,7 @@ class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
         self.prototype_acceptance_refs: set[str] = set()
         self.prototype_acceptance_by_path: dict[Path, set[str]] = {}
         self.acceptance_documents: dict[Path, dict] = {}
+        self.acceptance_registers: dict[Path, dict] = {}
         self.prototype_baseline_signatures: Counter[tuple[str, str, str]] = Counter()
         self.prototype_inherited_findings = 0
         self.review_workspace_contracts: list[tuple[Path, dict[str, Any]]] = []
@@ -1121,6 +1178,7 @@ class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
             raise self._input_errors[key]
         if key not in self._cache:
             try:
+                self.checkpoint(key, phase="read")
                 self._cache[key] = read_utf8_input(key)
             except InputReadError as exc:
                 self._input_errors[key] = exc
@@ -1164,6 +1222,7 @@ class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
         else:
             cause, how_to_fix = guidance_for(code)
             repair_example = repair_example_for(code)
+        self.checkpoint(path, severity=severity, code=code, message=message, ref=ref)
         self.findings.append(Finding(
             severity=severity,
             code=code,
@@ -1191,7 +1250,7 @@ class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
         return loaded if isinstance(loaded, dict) else {}
 
     def _check_semantics(self, path: Path, raw: str) -> None:
-        for item in run_semantic_checks(raw):
+        for item in run_semantic_checks(raw, document=path):
             self.add(item.severity, item.code, path, item.message, item.ref)
 
     @staticmethod
@@ -1213,6 +1272,7 @@ class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def check_requirement(self, path: Path) -> None:
+        before = len(self.findings)
         try:
             raw = self.read(path)
             if path.suffix.casefold() in {".md", ".markdown"}:
@@ -1284,6 +1344,8 @@ class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
             if source not in known or target not in known:
                 self.add("BLOCK", "REQ-OPEN-EDGE", path, "dependency edge is not requirement-closed", f"{source}->{target}")
         self.metrics["requirements"] = len(requirements)
+        if not any(item.severity == "BLOCK" for item in self.findings[before:]):
+            self.acceptance_registers[path.resolve()] = document
 
     def check_register_sidecar(self, path: Path) -> None:
         """Validate only current-schema requirement registers; legacy drafts stay advisory."""
@@ -1305,7 +1367,10 @@ class Gate(PRDChecks, PrototypeChecks, HandoffChecks):
                 f"侧车产物不符合当前登记册 schema（可能为旧格式草稿），跳过登记册语义校验：{location}: {first.message}",
             )
             return
+        before = len(self.findings)
         run_sidecar_validator(self, "validate_requirement_register.py", path, "REQ-REGISTER-SIDECAR")
+        if not any(item.severity == "BLOCK" for item in self.findings[before:]):
+            self.acceptance_registers[path.resolve()] = document
 
 
 def resolve_output_language(gate: Gate, requested: str) -> str:
@@ -1352,12 +1417,22 @@ def result_payload(gate: Gate, profile: str, retry_command: str = "", output_lan
             "; applicable browser execution records and evidence references were checked; acceptance is a separate conclusion"
             if english else "；已校验适用的浏览器执行记录及证据引用，验收接受另行判断"
         )
+    if "result_comparison" in gate.metrics:
+        coverage += (" / External result pair only. Provenance and execution not verified."
+                     if english else "。另比对所给文件，不证明业务依据或执行来源。")
+    if input_blocked:
+        label = "Input checks blocked; unread/unparsed content remains unverified" if english else "输入检查受阻；未读取或解析的内容仍未检查"
+    else:
+        label = "Static checks complete; not business acceptance" if english else "静态检查完成；不代表业务验收通过"
+        if gate.metrics.get("static_report", {}).get("applied"):
+            label += (". Report figures and metric definitions were not verified."
+                      if english else "。未复算报告数值或核实统计口径。")
     return {
         "status": STATUSES[code],
         "profile": profile,
         "output_language": output_language,
         "summary": {"blockers": blocks, "p0_unknowns": p0_unknowns, "gaps": gaps, "findings": len(gate.findings)},
-        "assessment": {"kind": "input_error" if input_blocked else "static_check", "label": (("Input checks blocked; unread/unparsed content remains unverified" if english else "输入检查受阻；未读取或解析的内容仍未检查") if input_blocked else ("Static checks complete; not business acceptance" if english else "静态检查完成；不代表业务验收通过"))},
+        "assessment": {"kind": "input_error" if input_blocked else "static_check", "label": label},
         "coverage": coverage,
         "not_proven": not_proven_for(gate, output_language),
         "retry_command": retry_command,
@@ -1371,7 +1446,7 @@ def diagnostic_roots(findings: list[Finding], limit: int) -> tuple[list[tuple[Fi
     """Compact repeated diagnostics; independent open decisions stay visible."""
     first, counts, order = {}, {}, []
     for item in findings:
-        key = (item.code, item.artifact, item.ref if item.code == "SPEC-OPEN-DECISION" else "")
+        key = (item.severity, item.code, item.artifact, item.ref if item.code == "SPEC-OPEN-DECISION" else "")
         if key not in first:
             first[key] = item
             order.append(key)
@@ -1411,6 +1486,7 @@ def run_sidecar_validator(gate: Gate, script: str, path: Path, code: str, extra:
 
 def collect_acceptance_claims(gate: Gate, paths: list[Path], baseline: Path | None = None) -> dict[str, dict[str, Any]]:
     """Keep record identity, results and evidence context together at every consumer."""
+    from validate_acceptance_run import receipt_scope
     claims, seen_ids, seen_paths = {}, {}, set()
     for path in paths:
         path = path.resolve()
@@ -1440,6 +1516,12 @@ def collect_acceptance_claims(gate: Gate, paths: list[Path], baseline: Path | No
             "conclusive": conclusive, "conclusion": document["conclusion"],
             "baseline_version": str(document["baseline_version"]),
         }
+    receipt_rows = {key: receipt_scope(gate.acceptance_documents[claim["path"]], claim["path"])
+                    for key, claim in claims.items()}
+    if any(receipt_rows.values()):
+        gate.metrics["acceptance_receipt_scope"] = receipt_rows
+    else:
+        gate.metrics.pop("acceptance_receipt_scope", None)
     gate.metrics["acceptance_run_items"] = sum(item["item_count"] for item in claims.values())
     gate.metrics["acceptance_run_evidenced_acs"] = len(summarize_acceptance_claims(list(claims.values()))["passed_acs"])
     return claims
@@ -1482,13 +1564,83 @@ def check_browser_coverage(gate: Gate, claims: dict[str, dict[str, Any]], level:
     return bool(complete) and all(complete)
 
 
+def _result_rows(path: Path, text: str):
+    """Read explicit external observations. Never execute material from a PRD."""
+    def invalid(_):
+        raise ValueError("non-finite number")
+
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate key")
+        return dict(pairs)
+
+    if not text.strip():
+        raise ValueError("empty observation")
+    if path.suffix.lower() == ".csv":
+        return list(csv.reader(io.StringIO(text, newline=""), strict=True))
+    if path.suffix.lower() != ".json":
+        raise ValueError("unsupported type")
+    result = json.loads(text, parse_float=Decimal, parse_int=Decimal, parse_constant=invalid,
+                        object_pairs_hook=unique)
+    if not isinstance(result, (list, dict)):
+        raise ValueError("expected an array or object")
+    return result
+
+
+def _different(left, right):
+    # Python's ordinary equality treats False and 0 as equivalent.
+    if type(left) is not type(right):
+        return True
+    if isinstance(left, dict):
+        return left.keys() != right.keys() or any(_different(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) != len(right) or any(_different(x, y) for x, y in zip(left, right))
+    return left != right
+
+
+def compare_result(gate, expected: Path, actual: Path):
+    """Compare only the supplied pair, independently of structural findings."""
+    info = gate.metrics["result_comparison"] = {
+        "expected": expected.name, "actual": actual.name, "outcome": "not_checked",
+    }
+    try:
+        if (not all(p.is_file() for p in (expected, actual)) or expected.samefile(actual)
+                or expected.suffix.lower() != actual.suffix.lower()):
+            raise ValueError("invalid input pair")
+        left, right = (_result_rows(p, gate.read(p)) for p in (expected, actual))
+        mismatch = _different(left, right)
+        position = ""
+        if mismatch and isinstance(left, list) and isinstance(right, list):
+            index = next((i for i, (x, y) in enumerate(zip(left, right)) if _different(x, y)),
+                         min(len(left), len(right)))
+            position = f" #{index + 1} ({len(left)} / {len(right)})"
+    except (ValueError, OSError, csv.Error, RecursionError, InvalidOperation):
+        gate.add("BLOCK", "RESULT-INPUT", actual, "预期与实读须来自两个可读的同格式文件。请检查 CSV 或 JSON。",
+                 expected.name, message_en="Provide distinct UTF-8 CSV files or JSON objects/arrays of the same format.")
+        return
+    info["outcome"] = "different" if mismatch else "equal"
+    if mismatch:
+        gate.add("BLOCK", "RESULT-MISMATCH", actual, "实读与独立预期不符。按同一输入核对首次差异。"+position,
+                 expected.name, message_en="Observed output differs from the reference. First difference"+position)
+    else:
+        gate.add("INFO", "RESULT-EQUAL", actual, "本次所给结果相同。未验证预期来源、实际操作或其他样本。",
+                 expected.name, message_en="The supplied pair matches. Source, execution and other cases remain unverified.")
+
+
 def _run_checks(gate: Gate, args, required: tuple[str, ...], explicit_prototype_handoff: bool) -> None:
+    gate.prototype_auto_level = args.level == "auto" and not args.require_review_workspace
+    gate.standalone_preview = (
+        gate.prototype_auto_level and args.profile == "prototype" and not explicit_prototype_handoff
+        and not (args.prototype_baseline or args.acceptance_run or args.manifest or args.review_runtime_evidence)
+    )
     prototype_level = "L2" if args.level == "auto" else args.level
     if args.prototype_baseline:
         if not args.prototype_baseline.is_file():
             gate.add("BLOCK", "GATE-NOT-FILE", args.prototype_baseline, "prototype baseline does not exist or is not a file", "prototype-baseline")
         else:
             baseline_gate = Gate()
+            baseline_gate.prototype_auto_level = gate.prototype_auto_level
+            gate.checkpoint(args.prototype_baseline, phase="baseline")
             baseline_gate.check_prototype(args.prototype_baseline, prototype_level)
             gate.prototype_baseline_signatures = Counter(
                 (item.code, item.ref, item.message)
@@ -1534,6 +1686,7 @@ def _run_checks(gate: Gate, args, required: tuple[str, ...], explicit_prototype_
             elif name == "manifest":
                 gate.check_agent_handoff(item)
             else:
+                gate.checkpoint(item, phase="prototype")
                 gate.check_prototype(item, prototype_level)
     if args.manifest and "manifest" not in required:
         if not args.manifest.is_file():
@@ -1547,7 +1700,10 @@ def _run_checks(gate: Gate, args, required: tuple[str, ...], explicit_prototype_
             gate.check_stage0(args.inventory)
     valid_prd = args.prd if args.prd and args.prd.is_file() else None
     valid_prototypes = [path for path in (args.prototype or []) if path.is_file()]
-    for register in args.register or []:
+    registers = list(args.register or [])
+    if valid_prd and args.acceptance_run and args.requirement and "requirement" not in required:
+        registers.append(args.requirement)
+    for register in registers:
         if not register.is_file():
             gate.add("BLOCK", "GATE-NOT-FILE", register, "input does not exist or is not a file", "register")
         else:
@@ -1567,6 +1723,8 @@ def _run_checks(gate: Gate, args, required: tuple[str, ...], explicit_prototype_
         for prototype_path in valid_prototypes:
             marker = re.search(r'data-ia-skeleton="([^"]+)"', gate.read(prototype_path))
             if not marker:
+                if gate.metrics.get("static_report", {}).get("applied"):
+                    continue
                 gate.add("INFO", "PROTO-IA-SKELETON-SKIP", prototype_path, "原型未声明 IA skeleton 标记，跳过 IA 骨架校验")
                 continue
             skeleton = prototype_path.parent / marker.group(1)
@@ -1582,8 +1740,29 @@ def _run_checks(gate: Gate, args, required: tuple[str, ...], explicit_prototype_
     if args.profile in {"handoff", "full"} and valid_prd and args.manifest and args.manifest.is_file():
         gate.check_manifest_prd_binding(valid_prd, args.manifest)
         gate.check_review_manifest_binding(args.manifest)
-    acceptance_claims = collect_acceptance_claims(gate, args.acceptance_run or [], valid_prd)
-    conclusive_evidence = any(item["conclusive"] for item in acceptance_claims.values())
+    acceptance_claims = collect_acceptance_claims(gate, args.acceptance_run or [], args.prd)
+    # Keep failures, mixed baselines, unread records and unchecked mappings visible.
+    pending = []
+    for version in sorted({row["baseline_version"] for row in acceptance_claims.values()}):
+        rows = {k: row for k, row in acceptance_claims.items() if row["baseline_version"] == version}
+        approved = summarize_acceptance_claims(list(rows.values()))["accepted_acs"]
+        by_ac = {}
+        for rid, row in rows.items():
+            for item in row["items"]:
+                ac = item["acceptance_ref"].upper()
+                if ac not in approved:
+                    by_ac.setdefault(ac, []).append(f"{rid}/{item['id']}={item['result']}")
+        pending.extend(dict(baseline=version, ac=ac, records=records) for ac, records in by_ac.items())
+    if args.acceptance_run:
+        gate.metrics["acceptance_outstanding"] = pending
+        gate.metrics["acceptance_signed_runs"] = sorted(k for k, row in acceptance_claims.items() if row["conclusive"])
+    conclusive_evidence = (bool(acceptance_claims) and not pending
+                           and len(acceptance_claims) == len({p.resolve() for p in args.acceptance_run or []})
+                           and not gate.metrics.get("acceptance_unchecked_pairs")
+                           and not gate.metrics.get("acceptance_unbound_runs")
+                           and not any(item.get("identifier_conflicts")
+                                       for items in gate.metrics.get("acceptance_receipt_scope", {}).values()
+                                       for item in items))
     for review_path, review_document in gate.review_workspace_contracts:
         expected_baseline_version = str((review_document.get("baseline") or {}).get("version", ""))
         if str(review_document.get("schema_version", "")) in {"5.4.7-final", "5.4.8"}:
@@ -1748,6 +1927,7 @@ def main() -> int:
     parser.add_argument("--requirement", type=Path, help="requirement register YAML")
     parser.add_argument("--register", type=Path, action="append", help="profile=requirement 的侧车需求登记册；提供时执行登记册语义校验")
     parser.add_argument("--review-record", type=Path, help="profile=prd baseline 阶段可选评审记录 YAML；提供时执行签署闭合校验")
+    parser.add_argument("--compare-result", nargs=2, type=Path, metavar=("EXPECTED", "OBSERVED"))
     parser.add_argument("--prd", type=Path, help="unified PRD Markdown")
     parser.add_argument("--prototype", type=Path, action="append", help="HTML prototype; repeat for admin/H5/multi-surface handoff")
     parser.add_argument("--prototype-baseline", type=Path, help="Optional previous HTML baseline; inherited prototype blockers become gaps, new regressions still block")
@@ -1756,6 +1936,7 @@ def main() -> int:
     parser.add_argument("--inventory", type=Path, help="Stage 0 brownfield inventory YAML")
     parser.add_argument("--manifest", type=Path, help="Agent handoff manifest YAML")
     parser.add_argument("--acceptance-run", type=Path, action="append", help="Executed ARUN-* YAML; repeat when prototype AC evidence is split")
+    parser.add_argument("--static-report", metavar="SOURCE", help="单份静态阅读稿的用途依据")
     parser.add_argument("--level", choices=["auto", *LEVELS], default="auto")
     parser.add_argument("--stage", choices=list(STAGE_ORDER), default="baseline")
     parser.add_argument("--scope-ref", action="append", default=[], help="Limit stage/P0 evaluation to one stable-ID scope; repeat as needed")
@@ -1768,6 +1949,12 @@ def main() -> int:
     args = parser.parse_args()
     if args.require_review_workspace and args.profile not in {"prototype", "handoff", "full"}:
         parser.error("--require-review-workspace requires a prototype, handoff or full profile")
+    if args.static_report is not None and (
+        not args.static_report.strip() or args.profile != "prototype" or args.level != "auto"
+        or len(args.prototype or []) != 1 or args.prd or args.require_review_workspace
+        or args.prototype_baseline or args.acceptance_run or args.review_runtime_evidence or args.manifest
+    ):
+        parser.error("--static-report requires a source and a single standalone prototype (auto level)")
     explicit_prototype_handoff = args.profile == "prototype" and args.prd is not None
     required = {
         "requirement": ("requirement",),
@@ -1779,6 +1966,8 @@ def main() -> int:
         "agent_handoff": ("manifest",),
     }[args.profile]
     gate = Gate()
+    gate.static_report = args.static_report
+    gate.progress = os.environ.get("ADS_GATE_PROGRESS") == "1"
     gate.review_runtime_evidence = args.review_runtime_evidence
     gate.require_review_workspace = args.require_review_workspace
     gate.metrics["review_workspace_required"] = args.require_review_workspace
@@ -1795,6 +1984,8 @@ def main() -> int:
                     pass
     if not gate._input_errors:
         try:
+            if args.compare_result:
+                compare_result(gate, *args.compare_result)
             _run_checks(gate, args, required, explicit_prototype_handoff)
         except InputReadError:
             # Nested text dependencies also record their own structured diagnosis.
@@ -1811,7 +2002,7 @@ def main() -> int:
     if args.format == "json":
         # ASCII escaping keeps JSON deterministic even when callers force a legacy
         # console encoding; message_zh remains lossless after JSON decoding.
-        print(json.dumps({key: value for key, value in payload.items() if key != "exit_code"}, ensure_ascii=True, indent=2))
+        print(json.dumps(payload, ensure_ascii=True, indent=2))
     else:
         print(payload["assessment"]["label"])
         summary = payload["summary"]
@@ -1832,6 +2023,12 @@ def main() -> int:
         information_findings = [item for item in gate.findings if item.severity == "INFO"]
         if args.diagnostics == "roots":
             roots, unique_count = diagnostic_roots(actionable_findings, args.max_findings)
+            if roots:
+                label = "先核对" if output_language.startswith("zh") else "Check first"
+                focus = sorted(roots, key=lambda pair: pair[0].severity != "BLOCK")[:3]
+                print(label + "  " + " / ".join(
+                    f"{item.ref or Path(item.artifact).name} · {localized_finding(item, output_language)['cause']}"
+                    for item, _ in focus))
             for item, count in roots:
                 ref = f" [{item.ref}]" if item.ref else ""
                 localized = localized_finding(item, output_language)

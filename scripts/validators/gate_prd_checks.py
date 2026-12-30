@@ -15,7 +15,7 @@ AUTHORING_LABEL = re.compile(
     r"范围|行为|验收|前提|操作|预期结果|场景编号)\s*[:：]\s*", re.I
 )
 PLACEHOLDER = re.compile(
-    r"\{[^{}]+\}|TBD|TODO|placeholder|lorem ipsum|待补(?:充)?|待填写|待完善|占位(?:内容|文本)?|[-—–…]+",
+    r"\{[^{}]+\}(?:\s+\{[^{}]+\})*|TBD|TODO|placeholder|lorem ipsum|待补(?:充)?|待填写|待完善|占位(?:内容|文本)?|[-—–…]+",
     re.I,
 )
 
@@ -112,7 +112,7 @@ class PRDChecks:
                 message_en="The body contains only authoring placeholders. Add the actual behavior and observable result; fixed sections are not required.",
             )
         excluded, unlocated = 0, 0
-        for item in run_semantic_checks(raw):
+        for item in run_semantic_checks(raw, document=path):
             severity, code, message = item.severity, item.code, item.message
             if scope_refs:
                 positions = [int(n) for n in re.findall(r"@line (\d+)", item.ref)]

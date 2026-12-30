@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 
-from cli_support import validation_environment, dependency_message, output_conflicts, shell_command
+from cli_support import QUERY_TRUTH_HELP, validation_environment, dependency_message, output_conflicts, shell_command
 
 try:
     import yaml
@@ -187,10 +187,19 @@ def merge_markdown_template(base: str, overlay: str) -> str:
             for index, match in enumerate(matches)
         ]
 
+    # A local overlay may still use headings from an earlier 5.6.0 worksheet.
+    legacy = {
+        "目标、范围和主链": "需求概述",
+        "术语与通用约定": "通用规则",
+        "跨模块交接与验收边界": "跨模块验收",
+        "附表：精确合同（确有需要时）": "数据交换说明",
+    }
     result = base
     for title, start, end in sections(overlay):
         replacement = overlay[start:end].rstrip() + "\n\n"
         target = next((item for item in sections(result) if item[0].casefold() == title.casefold()), None)
+        if not target and title in legacy:
+            target = next((item for item in sections(result) if item[0] == legacy[title]), None)
         if target:
             result = result[:target[1]] + replacement + result[target[2]:]
         else:
@@ -815,7 +824,136 @@ def compile_truth(args: argparse.Namespace) -> int:
     return run_script("compile_product_truth.py", values)
 
 
+def select_primary(path: Path) -> str | None:
+    """Survey one declared primary. Never promote a supporting document by its title."""
+    from stage_contract import load_artifact
+    suffix = path.suffix.casefold()
+    if suffix in {".html", ".htm"}:
+        # HTML reports can contain quoted markup. Auto selection requires actual UI markers.
+        from html.parser import HTMLParser
+        class Markers(HTMLParser):
+            page = action = False
+            def handle_starttag(self, tag, attrs):
+                seen = {key for key, value in attrs if value}
+                self.page |= bool(seen & {"data-view", "data-page", "data-testid", "data-ads-view"})
+                self.action |= "data-action" in seen
+        parser = Markers()
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        with path.open(encoding="utf-8-sig") as stream:
+            parser.feed(stream.read(65536))
+        return "prototype" if parser.page and parser.action else None
+    if suffix not in {".md", ".markdown", ".yaml", ".yml", ".json"}:
+        return None
+    artifact = load_artifact(path)
+    meta = artifact.metadata
+    if meta.get("artifact_role") == "supporting":
+        return None
+    kind = str(meta.get("artifact", "")).strip().casefold()
+    if suffix not in {".md", ".markdown"}:
+        return "requirement" if kind in {"requirement_intake", "requirement_register"} else None
+    if kind in {"problem_brief", "solution_sketch", "requirement_brief"}:
+        return artifact.stage
+    if kind in {"prd", "requirement_card", "unified_prd", "unified_requirement_prd"}:
+        return "prd"
+    if not kind and meta.get("artifact_mode") in ("card", "prd"):
+        return "prd"
+    return None
+
+
+def not_checked(args, status, message, code, **details):
+    result = dict(status=status, profile=args.profile, exit_code=code,
+                  assessment={"kind": status.lower(), "label": message},
+                  coverage="Incomplete", findings=[], **details)
+    if args.format == "json":
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+    else:
+        print(f"{status}: {message}")
+        for row in details.get("partial_findings", ()):
+            print(row["severity"], row["code"], row["artifact"], row["ref"])
+    return code
+
+
+def timed_gate(args, values):
+    """Isolate expensive prototype checks. A timeout can never publish a final verdict."""
+    import tempfile
+    seconds = args.timeout
+    cmd = [sys.executable, str(ROOT / "scripts" / "quality_gate.py"), *values]
+    env = dict(validation_environment(), ADS_GATE_PROGRESS="1")
+    process = None
+    with tempfile.TemporaryFile() as log:
+        try:
+            process = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=log, env=env, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            pass  # run() has already terminated and reaped the worker
+        log.seek(0)
+        partial = []
+        last = None
+        for line in log:
+            if line.startswith(b"ADS:"):
+                if process is not None:
+                    continue
+                try:
+                    event = json.loads(line[4:])
+                except ValueError:  # interrupted final write
+                    continue
+                if "code" in event:
+                    partial.append(event)
+                else:
+                    last = event
+            else:
+                sys.stderr.write(line.decode("utf-8", "replace"))
+    if process is not None:
+        sys.stdout.write(process.stdout.decode("utf-8").replace("\r\n", "\n"))
+        return process.returncode
+    inputs = [str(p) for p in (args.prototype or [])]
+    en = args.language == "en-US"
+    message = (f"Gate timed out after {seconds:g}s. No final verdict. Retry each entry separately or increase --timeout."
+               if en else f"检查超过 {seconds:g} 秒，未形成结论。分入口重试或调高 --timeout，保留下列阶段性发现。")
+    if last:
+        message += " " + last["phase"] + " " + last["artifact"]
+    return not_checked(args, "INCOMPLETE", message, 5, timeout_seconds=seconds, last_observed=last,
+                       prototype_inputs=inputs, partial_findings=partial,
+                       retry_command=shell_command([sys.executable, Path(__file__).resolve(), *sys.argv[1:]]))
+
+
+def seconds_budget(value):
+    import math
+    parsed = float(value)
+    if not math.isfinite(parsed) or not 0 < parsed <= 86400:
+        raise argparse.ArgumentTypeError("0 < seconds <= 86400")
+    return parsed
+
+
 def quality_gate(args: argparse.Namespace) -> int:
+    if getattr(args, "static_report", None) is not None and args.profile != "prototype":
+        return not_checked(args, "INPUT_ERROR", "--static-report 仅用于单份静态 HTML，请指定 --profile prototype", 2)
+    if args.compare_result and args.profile not in {"prd", "prototype", "handoff", "full"}:
+        return not_checked(args, "INPUT_ERROR", "--compare-result needs prd, prototype, handoff or full", 2)
+    if args.profile == "auto":
+        en = args.language == "en-US"
+        if len(args.artifact) != 1 or any((args.prototype, args.prd, args.requirement, args.manifest,
+                args.inventory, args.acceptance_run, args.review_record, args.prototype_baseline,
+                args.require_review_workspace, args.review_runtime_evidence, args.scope_ref, args.domain,
+                args.custom_root, args.level != "auto", args.stage != "baseline")):
+            return not_checked(args, "INPUT_ERROR", "Auto needs one --artifact without sidecars. For a specific task choose its profile." if en
+                               else "自动分流仅接收一个 --artifact。联查、指定范围或验收材料请显式选择 --profile。", 2)
+        path = args.artifact[0]
+        try:
+            detected = select_primary(path)
+        except (OSError, UnicodeError, ValueError, yaml.YAMLError, RecursionError) as exc:
+            return not_checked(args, "INPUT_ERROR", f"{path}: {exc}", 2)
+        if not detected:
+            return not_checked(args, "NEEDS_CLASSIFICATION", f"{path}: " + (
+                "No unique primary. Identify its use before selecting a profile. Supporting material stays ungraded." if en else
+                "未明确主产物类型。按用途选择检查入口，旁证或说明不评分。"), 5, artifact=str(path))
+        args.profile = detected
+        if detected in ("prd", "prototype", "requirement"):
+            setattr(args, detected, [path] if detected == "prototype" else path)
+            args.artifact = []
+    if args.timeout is not None and args.profile != "prototype":
+        return not_checked(args, "INPUT_ERROR", "--timeout applies to --profile prototype only" if args.language == "en-US"
+                           else "--timeout 仅用于原型检查，请移除参数。", 2)
     if args.profile in {"frame", "explore", "clarify"}:
         values = [
             "gate", "--profile", args.profile, "--format", args.format,
@@ -853,6 +991,10 @@ def quality_gate(args: argparse.Namespace) -> int:
         "--format", args.format, "--diagnostics", args.diagnostics,
         "--max-findings", str(args.max_findings), "--language", args.language,
     ]
+    if getattr(args, "static_report", None) is not None:
+        values.extend(["--static-report", args.static_report])
+    if args.compare_result:
+        values.extend(["--compare-result", *(str(p) for p in args.compare_result)])
     for scope_ref in args.scope_ref:
         values.extend(["--scope-ref", scope_ref])
     if args.require_review_workspace:
@@ -882,6 +1024,9 @@ def quality_gate(args: argparse.Namespace) -> int:
     if args.profile == "requirement":
         for artifact in args.artifact:
             values.extend(["--register", str(artifact)])
+    if args.profile == "prototype":
+        args.timeout = args.timeout or 90
+        return timed_gate(args, values)
     return run_script("quality_gate.py", values)
 
 
@@ -1245,8 +1390,12 @@ def main() -> int:
     check.set_defaults(func=run_check)
 
     gate = sub.add_parser("gate", help=gate_help("Check supplied artifacts and evidence declarations", "检查指定产物及证据声明的结构"))
-    gate.add_argument("--profile", choices=["frame", "explore", "clarify", "requirement", "prd", "prototype", "handoff", "full", "stage0", "agent_handoff"], required=True)
-    gate.add_argument("--artifact", type=Path, action="append", default=[], help=gate_help("Main frame/explore/clarify artifact; for profile=requirement repeat it for requirement-register sidecars", "frame/explore/clarify 主产物；profile=requirement 时可重复提供需求登记册侧车"))
+    gate.add_argument("--timeout", type=seconds_budget, help="Prototype worker time budget in seconds (default 90). 原型检查预算秒数，超时单列未完成。")
+    gate.add_argument("--compare-result", nargs=2, type=Path, metavar=("EXPECTED", "OBSERVED"),
+                      help=gate_help("Compare one independent reference with an observation (CSV or JSON).",
+                                     "比对同一笔的独立预期与实读文件（CSV 或 JSON），不代执行。"))
+    gate.add_argument("--profile", choices=["auto", "frame", "explore", "clarify", "requirement", "prd", "prototype", "handoff", "full", "stage0", "agent_handoff"], required=True)
+    gate.add_argument("--artifact", type=Path, action="append", default=[], help=gate_help("Main frame/explore/clarify artifact; for profile=requirement repeat it for requirement-register sidecars", "auto 根据可识别的声明或 HTML 特征分流单件，未能分类时按用途指定入口。也用于 frame/explore/clarify 主产物；profile=requirement 时可重复提供需求登记册侧车"))
     gate.add_argument("--requirement", type=Path, help=gate_help("Requirement intake or register YAML. For Product Truth use check --product-truth FILE", "需求输入或登记册 YAML。校验 Product Truth 请用 check --product-truth 文件"))
     gate.add_argument("--prd", type=Path)
     gate.add_argument("--prototype", type=Path, action="append", help="Repeat for admin/H5/multi-surface prototypes")
@@ -1257,6 +1406,7 @@ def main() -> int:
     gate.add_argument("--manifest", type=Path, help="Agent handoff manifest YAML")
     gate.add_argument("--acceptance-run", type=Path, action="append", help=gate_help("Executed ARUN-*; repeat to close L3/L4 browser evidence", "已执行的 ARUN-*；L3/L4 原型据此闭合浏览器证据"))
     gate.add_argument("--review-record", type=Path, help=gate_help("Optional review record YAML; validates sign-off closure", "可选评审记录 YAML；用于校验签署闭环"))
+    gate.add_argument("--static-report", metavar="SOURCE", help="单份静态阅读稿的用途依据（如原需求章节），不用于交互原型或正式联查")
     gate.add_argument("--level", choices=["auto", "L0", "L1", "L2", "L3", "L4"], default="auto", help=gate_help("Legacy delivery level. PRD text checks may return the same result across levels", "兼容旧交付等级，同一 PRD 的文本检查可能返回相同结果"))
     gate.add_argument("--stage", choices=["frame", "explore", "inventory", "clarify", "specify", "review", "baseline", "prototype", "implementation", "acceptance", "closed"], default="baseline")
     gate.add_argument("--scope-ref", action="append", default=[])
@@ -1291,7 +1441,8 @@ def main() -> int:
     context.add_argument("--output", type=Path)
     context.set_defaults(func=plan_context)
 
-    query = sub.add_parser("query-truth", help="Extract a Product Truth working slice by stable ID")
+    query = sub.add_parser("query-truth", help="Extract a Product Truth working slice by stable ID",
+                           description=QUERY_TRUTH_HELP)
     query.add_argument("--truth", type=Path, required=True)
     query.add_argument("--id", dest="ids", action="append", required=True)
     query.add_argument("--include-reverse", action="store_true")
@@ -1341,7 +1492,7 @@ def main() -> int:
 
     triage = sub.add_parser("triage", help="Recommend intake disposition and artifact mode; surface declared and content risk candidates")
     triage.add_argument("--input", type=Path, required=True)
-    triage.add_argument("--format", choices=["markdown", "yaml", "json"], default="markdown")
+    triage.add_argument("--format", choices=["markdown", "yaml", "json"], default="markdown", help="Default Markdown. Use --format json for automation. 默认 Markdown，批量采集请指定 --format json。")
     triage.add_argument("--output", type=Path)
     triage.add_argument("--language", choices=["auto", "zh-CN", "en-US"], default="auto",
                         help="Output language; auto follows valid task input")
@@ -1385,6 +1536,10 @@ def main() -> int:
     version = sub.add_parser("version", help="Print AI Delivery Spec version")
     version.set_defaults(func=lambda _args: print(current_version()) or 0)
 
+    reconciliation = sub.add_parser("reconcile", help="从原件取回上下文，按业务输入核对现有样本和实测")
+    if sys.argv[1:2] == ["reconcile"]:
+        from continuity import configure
+        configure(reconciliation)
     args = parser.parse_args()
     return args.func(args)
 

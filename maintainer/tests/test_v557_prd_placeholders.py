@@ -10,6 +10,7 @@ from quality_gate import Gate, result_payload
 
 
 @pytest.mark.parametrize("content", [
+    "# {产品名称}　{主要任务}\n{版本}　{原型}\n## 范围\n{范围}\n",
     "## Scope\n{placeholder}\n## Behavior\n{placeholder}\n## Acceptance\n{placeholder}\n",
     "## 范围\n- **待补充**\n## 行为\n- TBD\n## 验收\nTODO\n",
     "| Scope | Behavior | Acceptance |\n| --- | --- | --- |\n| {scope} | TBD | 待填写 |\n",
@@ -35,6 +36,7 @@ def test_published_prd_template_is_a_skeleton(tmp_path):
 
 
 @pytest.mark.parametrize("behavior", [
+    "{负责人} 与 {审批人} 不能是同一账号。",
     "After reopening the order, GET /orders/{orderId} returns the saved rack.",
     "Render `{{ rack }}` in the location column of the reopened order.",
     "Use `TODO` as the literal value of the auditing tag.",

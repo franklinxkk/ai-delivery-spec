@@ -17,6 +17,7 @@ request:
   # requested_at: 仅填写实际提出时间
   authority: "{minutes/contract/approved request}"
   seed_refs: [REQ-CORE-001]
+  # before 取适用的已定结果。保留未改分支、历史结果与原出处，记录实际实现落差。
   before: "{approved behavior}"
   after: "{proposed behavior}"
 diff: []
@@ -42,7 +43,7 @@ impacts:
   documentation: []
   data_migration:
     required: unknown # true / false / unknown；未评估不预填“不需要”
-    decision_ref: "" # 复用实际决定或来源；false 本身不是决定依据
+    decision_ref: "" # 确认无需迁移时引用原决定，未决保留 unknown
     strategy: "" # 已知需要迁移但方案未定可保留草稿；依赖它的批准前补齐方案与回退
     rollback: ""
     reconciliation: ""
@@ -52,10 +53,10 @@ compatibility:
   replacement_map: {}
   consumer_actions: []
 approvals: []
-synchronization: []
+synchronization: [] # 按各工件自身版本记录，能定位本地 Markdown 时用其 baseline_version 核对
 audit_log: []
 verification:
   acceptance_refs: []
   regression_refs: []
-  evidence_refs: []
+  evidence_refs: [] # passed 填实际运行回执，空白或待确认不构成凭据
   result: not_run

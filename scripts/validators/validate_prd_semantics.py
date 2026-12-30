@@ -14,22 +14,27 @@ D2 误报控制约定（宁严勿宽）：
 - 定义位：YAML frontmatter 登记、Markdown 标题、表格首列、列表项开头 ID、
   ``id:`` 机器行、``ID（…）`` 注解定义、``「标签」（ID…）`` 控件定义、
   ``动作：/事件：`` 枚举定义、含“事件”列的状态机表事件列。
+- 需求与验收的范围外说明、导航、结构化引用不算定义。结构化关联按所属对象读取。
 - 示例行（格式/示例/例如/如 …）只贡献定义、不贡献引用；仅在示例行出现的 ID
   （如 COR-ENTERPRISE_DATA-001 格式举例）整体豁免。
 - 通配家族（ACT-DIFF-*）、模板占位（COR-{大项 code…}）不参与判定；
   行内代码（反引号）字面量视为跨文件外部引用（如 intake/stage0 的 SRC-*），豁免。
 - 斜杠合并引用（RULE-SUBMIT-001/002、REG-DIFF-HEADER/TOOLBAR）按前缀展开。
-- 悬空引用中只有导航式引用（见/详见/参见/遵循 X）是 BLOCK；其余降级 WARN；
-  孤儿定义一律 WARN，不影响 PASS。
+- 悬空引用中只有导航式引用（见/详见/参见/遵循 X）是 BLOCK；其余降为 INFO；
+  孤儿定义一律 INFO，不影响 PASS。
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+import yaml
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -40,7 +45,9 @@ ID_FAMILIES = (
     "ROLE", "VIEW", "DRAWER", "MODAL", "POPOVER", "REG", "SRC", "EVD", "ARUN", "CHG", "REV", "REL", "ENT", "COR",
 )
 _FAMILY = "|".join(ID_FAMILIES)
-ID_RE = re.compile(rf"(?<![A-Za-z0-9-])(?:{_FAMILY})-[A-Z0-9](?:[A-Z0-9_-]*[A-Z0-9])?")
+# Keep section-qualified acceptance labels intact in prose and table references.
+_AC_SECTION = r"AC-[0-9]+(?:\.[0-9]+)+(?:-[A-Z0-9]+(?:[_-][A-Z0-9]+)*)?"
+ID_RE = re.compile(rf"(?<![A-Za-z0-9-])(?:{_AC_SECTION}|(?:{_FAMILY})-[A-Z0-9](?:[A-Z0-9_-]*[A-Z0-9])?)")
 STM_RE = re.compile(r"(?<![A-Za-z0-9-])STM-[A-Z0-9](?:[A-Z0-9_-]*[A-Z0-9])?")
 FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
 TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$")
@@ -48,7 +55,10 @@ TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$")
 # 示例行只贡献定义、不贡献引用；仅出现于示例行的 ID 整体豁免（格式举例）。
 EXAMPLE_MARKERS = ("格式", "示例", "例如", "如：", "如 ", "举例", "e.g.")
 # 导航式引用：读者被显式指向定义，未定义即断链 → BLOCK。
-NAV_RE = re.compile(r"(?:详见|参见|参阅|遵循|(?<![意可听看闻遇])见)\s*(?:[A-Z0-9][A-Z0-9-]*\s*[/、]?\s*)*$")
+NAV_RE = re.compile(
+    r"(?:详见|参见|参阅|遵循|(?<![意可听看闻遇])见|\b(?i:see(?:\s+also)?|refer\s+to)\b)"
+    r"[\s:：]*(?:[A-Z0-9][A-Z0-9_-]*\s*[/、]\s*)*$"
+)
 NEGATION_MARKERS = ("禁止", "不得", "不允许", "不准", "避免", "勿", "防止", "会碰撞", "防碰撞")
 DEF_ENUM_MARKERS = ("动作：", "动作:", "事件：", "事件:", "区域明细：", "区域：")
 CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
@@ -137,18 +147,219 @@ def _expand_slash(token: str, line: str, end: int) -> list[tuple[str, int, int]]
     return extras
 
 
-def _collect_ids(raw: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[tuple[int, bool]]]]:
+@dataclass
+class PrdIds:
+    defined: dict[str, tuple[int, str]] = field(default_factory=dict)
+    referenced: dict[str, list[tuple[int, bool]]] = field(default_factory=dict)
+    machine_defined: set[str] = field(default_factory=set)
+    # Keep the direction, line and individual declarations. A second declaration
+    # must not silently overwrite or broaden the first.
+    acceptance_links: dict[str, list[tuple[int, set[str]]]] = field(default_factory=dict)
+
+
+def _machine_ids(ids: PrdIds, text: str, first_line: int, *, metadata: bool = False) -> None:
+    """Read YAML/JSON record boundaries and source lines, including inline arrays."""
+    try:
+        roots = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, RecursionError):
+        return  # A malformed code sample cannot establish a definition or link.
+    pending = list(roots)
+    visited = set()
+    while pending:
+        node = pending.pop()
+        if node in visited:
+            continue  # YAML aliases, including recursive declarations.
+        visited.add(node)
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend(reversed(node.value))
+            continue
+        if not isinstance(node, yaml.MappingNode):
+            continue
+        entries = [(k.value, v) for k, v in node.value if isinstance(k, yaml.ScalarNode)]
+        scalars = {k: v.value for k, v in entries if isinstance(v, yaml.ScalarNode)}
+        owner = scalars.get("id", "")
+        if owner.startswith(("REQ-", "AC-")) and (
+                scalars.get("stage") in {"deferred", "rejected", "cancelled", "superseded"} or
+                scalars.get("scope_status") in {"out_of_scope", "not_applicable", "deferred"}):
+            continue
+        for key, value in entries:
+            if key in {"out_of_scope", "excluded", "history", "examples"}:
+                continue
+            registry = metadata and node in roots and key in {
+                "requirement_id", "requirement_ids", "acceptance_id", "acceptance_ids",
+            }
+            is_ref = (key.endswith(("_ref", "_refs")) or key in {"refs", "ref"}
+                      or not registry and key in {"requirement_ids", "acceptance_ids"})
+            if not is_ref and not registry and key != "id":
+                pending.append(value)
+                continue
+            values = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            tokens = [v for v in values if isinstance(v, yaml.ScalarNode) and ID_RE.fullmatch(v.value)]
+            for token in tokens:
+                line = first_line + token.start_mark.line
+                if is_ref:
+                    ids.referenced.setdefault(token.value, []).append((line, False))
+                elif key == "id" and isinstance(value, yaml.ScalarNode):
+                    ids.defined.setdefault(token.value, (line, "registry"))
+                    ids.machine_defined.add(token.value)
+                elif registry and token.value.startswith("REQ-" if key.startswith("requirement") else "AC-"):
+                    ids.defined.setdefault(token.value, (line, "registry"))
+            if is_ref and (owner.startswith("AC-") and key in {"requirement_ref", "requirement_refs", "requirement_ids"} or
+                           owner.startswith("REQ-") and key in {"acceptance_ref", "acceptance_refs", "acceptance_ids"}):
+                targets = {token.value for token in tokens}
+                if targets and len(tokens) == len(values):
+                    ids.acceptance_links.setdefault(owner, []).append((first_line + value.start_mark.line, targets))
+
+
+# A negative scope label applies to its own object, not the entire line or
+# document. "REQ-A（保存）不涉及 REQ-B（支付）" still defines REQ-A.
+_EXCLUDED_SECTION = re.compile(
+    r"^(?:\d+[.、]?\s*)?(?:本次|本期|本版)?(?:范围外|不在范围内|不涉及|不做|排除项|不纳入范围|out of scope|exclusions?)[:：]?$", re.I
+)
+_REF_PREFIX = re.compile(
+    r"(?:不涉及|不含|不包括|不包含|不覆盖|不做|[不未]纳入|排除|范围外|引用|参照|"
+    r"\b(?:out of scope|exclude[ds]?|excluding|see|refer to))(?:以下|旧版)?(?:需求|验收条件|验收项)?[\s:：、（(]*"
+    r"(?:(?:REQ|AC)-[A-Z0-9_-]+(?:[（(][^()（）]*[）)])?\s*[,，、和及/]\s*)*$", re.I
+)
+_EXCLUDED_OBJECT = re.compile(
+    r"^\s*(?:[（(][^()（）]*[）)]|[（(])?\s*[,，:：|]?\s*(?:该需求|该项|本项)?(?:本次|本期|本版)?"
+    r"(?:不在(?:本次|本期|本版)?(?:需求|验收)?范围|[不未]纳入(?:本次|本期|本版|本规格|范围)|"
+    r"(?:不涉及|不包含|不做|不纳入|范围外)(?=\s*(?:[。；;|）)]|$))|(?:is )?(?:out of scope|excluded)\b)", re.I
+)
+
+
+def _record_end(lines: list[str], start: int) -> int:
+    """Bound legacy unfenced 'id:' records to adjacent sibling fields and ID lists."""
+    indent = lines[start].index("id:")
+    end = start + 1
+    refs = False
+    while end < len(lines):
+        line = lines[end]
+        key = re.match(r"^([a-z_]+):", line.lstrip())
+        if key and key[1] != "id" and len(line) - len(line.lstrip()) == indent:
+            refs = key[1].endswith(("_refs", "_ids"))
+        elif not (refs and len(line) - len(line.lstrip()) >= indent
+                  and re.match(r"""^-\s+['"]?[A-Z]+-[A-Z0-9_-]+['"]?\s*(?:#.*)?$""", line.lstrip())):
+            break
+        end += 1
+    return end
+
+
+# A column is the owner of the row, or a pointer to another row. Use the
+# same distinction for navigation, duplicate definitions and decision review.
+_ID_LABEL = re.compile(
+    rf"(?:(?:{_FAMILY})(?:/(?:{_FAMILY}))*|评审|决定|决策|需求|规则|验收|动作|来源|证据)?(?:ID|编号|标识)",
+    re.I,
+)
+_REFERENCE_ROLE = re.compile(r"追溯|映射|索引|引用|参考|指向|trace|mapping|index|references?", re.I)
+
+
+def _column_name(cell: str) -> str:
+    return re.sub(r"[\s*_`]", "", cell).casefold()
+
+
+_METHOD = {"method", "请求方法", "方法", "httpmethod", "请求方式"}
+_PATH = {"path", "路径", "接口路径", "请求路径", "url", "endpoint"}
+_ROLES = {"角色", "适用角色", "角色名", "角色编号", "role", "roleid"}
+_ACCESS = {"权限", "权限值", "读写", "是否允许", "允许", "授权", "effect", "permission", "access"}
+_IDEMPOTENCY = {"幂等", "幂等性", "幂等策略", "idempotency"}
+_API_FACTS = _METHOD | _PATH | _ACCESS | _IDEMPOTENCY
+_SCOPE = {"适用范围", "范围", "租户", "有效期", "版本", "生效期", "版本号", "scope", "version", "tenant"}
+
+
+def _api_fields(fields):
+    """Read whole labels, including grouped headings. Never split values or scopes."""
+    facts = set()
+    for label in fields:
+        parts = re.split(r"[+＋/／、]", label)
+        if _API_FACTS.issuperset(parts):
+            facts.update(parts)
+    return facts
+
+
+def _signature(fields):
+    return bool(_METHOD.intersection(fields) and _PATH.intersection(fields))
+
+
+def _definition_keys(item_id, fields, cells):
+    """Partition by facts actually defined; never use table number as identity."""
+    def group(names):
+        aliases = {"适用范围": "scope", "范围": "scope", "租户": "tenant",
+                   "版本": "version", "版本号": "version", "有效期": "period", "生效期": "period"}
+        return tuple(sorted((aliases.get(k, k) if names is _SCOPE else "", v.strip(" `*"))
+                            for k, v in zip(fields, cells) if k in names and v.strip(" `*")))
+
+    if item_id.startswith("API-"):
+        facts = _api_fields(k for k, v in zip(fields, cells) if v.strip(" `*"))
+        scope, roles = group(_SCOPE), group(_ROLES)
+        op = group({"操作", "动作", "action", "operation"})
+        access = not _ACCESS.isdisjoint(facts)
+        # Older role matrices store allow/deny in the operation cell. Such a
+        # verdict is not an operation scope, even when a retry policy is added.
+        if roles and not access and any(v.casefold() in {"允许", "拒绝", "禁止", "allow", "deny"} for _, v in op):
+            access, op = True, ()
+        keys = []
+        if _signature(facts):
+            keys.append(("endpoint", scope))
+        if _IDEMPOTENCY.intersection(facts):
+            keys.append(("idempotency", scope, roles, op))
+        if access or (roles and not keys):
+            keys.append(("access", roles, scope, op if access else ()))
+        return keys or [("api", scope)]
+    if item_id.startswith("UNK-"):
+        # Issue and disposition may be complementary. Open/closed conflicts and
+        # missing closure evidence are checked independently by the contract.
+        if {"决定", "结论", "答复", "解决方案", "resolution", "answer", "decision"}.intersection(fields):
+            return [("resolution",)]
+        return [("issue",)]
+    return [("definition",)]
+
+
+def _identity_column(title: str, header: list[str]) -> int | None:
+    """Require a single owner column. A lookup/mapping table has no such owner."""
+    fields = [_column_name(cell) for cell in header]
+    owners = [i for i, name in enumerate(fields) if _ID_LABEL.fullmatch(name)]
+    if len(owners) > 1:
+        owners = [i for i in owners if not fields[i].startswith(("src", "evd", "来源", "证据"))]
+    if len(owners) != 1:
+        return None
+    # An endpoint signature asserts a method and path even under a mapping title.
+    if fields[owners[0]].startswith(("api", "id", "编号")) and _signature(_api_fields(fields)):
+        return owners[0]
+    main = re.split(r"[（(]", title, 1)[0]
+    if (_REFERENCE_ROLE.search(main) or any(_REFERENCE_ROLE.match(cell) for cell in header)) and not any(
+            "定义" in x or "definition" in x.casefold() for x in [main, *header]):
+        return None
+    return owners[0]
+
+
+def _exclusive_scope(text: str) -> set[str]:
+    """Allow a navigation suffix, never consume alternatives or exceptions as owners."""
+    text = re.sub(r"[`*]", "", text).strip()
+    match = re.fullmatch(
+        r"(?:仅|只)适用于\s*(REQ-[A-Z0-9_-]+(?:\s*[、,，和及]\s*REQ-[A-Z0-9_-]+)*)"
+        r"(?:\s*的[^|。；，,;]+)?(?:[，,。；;]\s*(?:详见|参见|参阅|见)\s*[^，。；;,]+)?[。.]?", text)
+    if not match or re.search(r"REQ-|例外|除外|除非|不含|但|另适用|或", text[match.end(1):]):
+        return set()
+    return {token[0] for token in ID_RE.finditer(match[1])}
+
+
+def collect_prd_ids(raw: str) -> PrdIds:
     """Split stable-ID occurrences into definition sites and reference sites.
 
-    Returns (defined: id -> (first line, site kind), referenced: id -> [(line, is_navigation)]).
+    Defined IDs and references retain their first line and site kind.
     site kind 为 "registry"（frontmatter/表格首列/事件列/区域列/枚举定义）或 "prose"；
     孤儿定义只对 prose 定义位报告，登记册式定义不报告。
     """
+    raw = raw.lstrip("\ufeff")
     lines = raw.splitlines()
     fm_end = _frontmatter_end(raw)
-    heading_lines = {index for _level, _title, index in _headings(lines)}
-    defined: dict[str, tuple[int, str]] = {}
-    referenced: dict[str, list[tuple[int, bool]]] = {}
+    heading_lines = {index: (level, title) for level, title, index in _headings(lines)}
+    excluded_level = None
+    ids = PrdIds()
+    defined, referenced = ids.defined, ids.referenced
+    if metadata := FRONTMATTER_RE.match(raw):
+        _machine_ids(ids, metadata[1], raw.count("\n", 0, metadata.start(1)) + 1, metadata=True)
     occurrence_lines: dict[str, list[int]] = {}
 
     def define(token: str, line_no: int, kind: str) -> None:
@@ -157,27 +368,62 @@ def _collect_ids(raw: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[t
 
     in_fence = False
     fence_kind = ''
-    ref_indent: int | None = None
+    fence_start = 0
+    record_end = 0
     offset = 0
-    table_header: list[str] = []  # 当前表格表头单元格
+    table_header: list[str] = []
+    owner_column = None
+    title = ''
     for index, line in enumerate(lines):
         line_no = index + 1
         stripped = line.strip()
         line_start = offset
         offset += len(line) + 1
+        if line_start < fm_end:
+            # Preserve legacy registries for other families. For REQ/AC only
+            # explicit declarations count, never prose, comments or *_refs.
+            for match in ID_RE.finditer(line):
+                if not match[0].startswith(("REQ-", "AC-")):
+                    define(match[0], line_no, "registry")
+            continue
+        if index in heading_lines:
+            level, title = heading_lines[index]
+            if excluded_level is not None and level <= excluded_level:
+                excluded_level = None
+            if excluded_level is None and _EXCLUDED_SECTION.fullmatch(title):
+                excluded_level = level
         if stripped.startswith("```") or stripped.startswith("~~~"):
+            if in_fence and fence_kind in {"yaml", "yml", "json"} and excluded_level is None:
+                _machine_ids(ids, "\n".join(lines[fence_start:index]), fence_start + 1)
             in_fence = not in_fence
             fence_kind = stripped.lstrip('`~').strip().lower() if in_fence else ''
-            ref_indent = None
+            fence_start = index + 1
             continue
-        in_frontmatter = line_start < fm_end
-        is_table = stripped.startswith("|") and not in_fence
+        if in_fence or index < record_end:
+            continue
+        is_table = stripped.startswith("|")
 
         # 维护表头上下文：事件列/区域（REG）列中的 ID 视为登记式定义。
         if is_table and index + 1 < len(lines) and re.match(r"^\s*\|[\s:|-]+\|\s*$", lines[index + 1]):
-            table_header = [cell.strip() for cell in stripped.strip("|").split("|")]
+            table_header = _table_cells(line)
+            owner_column = _identity_column(title, table_header)
         elif not is_table:
             table_header = []
+            owner_column = None
+
+        # An explicit, exclusive AC scope in the definition column is a
+        # declaration. A nearby REQ mention or an example is not a mapping.
+        if is_table and excluded_level is None and owner_column is not None:
+            cells = [cell.strip(" `*") for cell in _table_cells(line)]
+            owner = cells[owner_column] if owner_column < len(cells) else ""
+            if owner.startswith("AC-") and ID_RE.fullmatch(owner):
+                for col, cell in enumerate(cells):
+                    if col == owner_column or col >= len(table_header):
+                        continue
+                    if any(x in table_header[col] for x in ("范围", "定义", "适用")) or (
+                            col == 1 and not re.search("示例|例外|反例|样例", table_header[col])):
+                        if targets := _exclusive_scope(cell):
+                            ids.acceptance_links.setdefault(owner, []).append((line_no, targets))
 
         occurrences: list[tuple[str, int, int]] = []
         for match in ID_RE.finditer(line):
@@ -187,48 +433,28 @@ def _collect_ids(raw: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[t
                 continue  # 通配家族引用（ACT-DIFF-*），不参与判定
             occurrences.append((token, match.start(), match.end()))
             occurrences.extend(_expand_slash(token, line, match.end()))
-        if not occurrences and not (in_fence and fence_kind in {'yaml', 'yml', 'json'}):
+        if not occurrences:
             continue
         for token, _s, _e in occurrences:
             occurrence_lines.setdefault(token, []).append(line_no)
 
-        if in_frontmatter:
-            for token, _s, _e in occurrences:
-                define(token, line_no, "registry")
-            continue
-        if in_fence:
-            # Structured appendices carry real links; arbitrary example code does not.
-            # Only explicit reference keys (including multiline YAML lists) count.
-            if fence_kind in {'yaml', 'yml', 'json'}:
-                machine = re.search(rf'''(?:^\s*-?\s*|[{{,]\s*)["']?id["']?\s*:\s*['"]?((?:{_FAMILY})-[A-Z0-9][A-Z0-9_-]*)''', line)
-                if machine:
-                    define(machine[1].rstrip('-'), line_no, 'registry')
-                ref_key = re.search(r'''["']?(?:[a-z_]*_refs?|refs?|requirement_ids)["']?\s*:\s*''', line)
-                indent = len(line) - len(line.lstrip())
-                continuation = ref_indent is not None and indent > ref_indent
-                if ref_key:
-                    ref_indent = indent
-                elif stripped and not continuation:
-                    ref_indent = None
-                if ref_key or continuation:
-                    for token, start, _end in occurrences:
-                        if not ref_key or start >= ref_key.end():
-                            referenced.setdefault(token, []).append((line_no, False))
-            continue
-
         # 定义位判定（按出现位置）；表格列规则与注解规则相互独立。
         def_spans: set[int] = set()
-        cells = [cell.strip() for cell in stripped.strip("|").split("|")] if is_table else []
-        first_cell = cells[0].strip("`* ") if cells else ""
         list_lead = re.match(rf"^\s*[-*+]\s+(?:\*\*|__|`)?\s*((?:{_FAMILY})-[A-Z0-9][A-Z0-9_-]*)", line)
         bare_def = re.match(rf"^\s*(?:\*\*|__|`)?((?:{_FAMILY})-[A-Z0-9][A-Z0-9_-]*)(?:\*\*|__|`)?\s*[：:]\s*\S", line)
         machine_def = re.match(rf"^\s*-?\s*id:\s*['\"]?((?:{_FAMILY})-[A-Z0-9][A-Z0-9_-]*)", line)
+        if (machine_def and machine_def[1].startswith(("REQ-", "AC-")) and excluded_level is None
+                and re.fullmatch(r"""['"]?\s*(?:#.*)?""", line[machine_def.end():])):
+            record_end = _record_end(lines, index)
+            if record_end > index + 1:
+                _machine_ids(ids, "\n".join(lines[index:record_end]), line_no)
+                continue
         # The current PRD template gives a scenario its ID on a labelled line.
         # Anchor the label and capture only its value: "参见 AC-*" and IDs later
         # in the same sentence must remain references, never definitions.
         scenario_def = re.match(
             r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?场景编号(?:\*\*|__)?\s*[：:]\s*"
-            r"(?:\*\*|__|`)?(AC-[A-Z0-9][A-Z0-9_-]*[A-Z0-9]|AC-[A-Z0-9])(?=$|[^A-Z0-9_-])",
+            rf"(?:\*\*|__|`)?({_AC_SECTION}|AC-[A-Z0-9][A-Z0-9_-]*[A-Z0-9]|AC-[A-Z0-9])(?=$|[^A-Z0-9_-])",
             line,
         )
         enum_ranges = [
@@ -250,12 +476,22 @@ def _collect_ids(raw: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[t
         for token, start, end in occurrences:
             is_def = False
             kind = "prose"
+            prefix = line[max(0, start - 120):start].rstrip("`*_ ")
+            if NAV_RE.search(prefix[-30:]):
+                continue
+            if token.startswith(("REQ-", "AC-")):
+                suffix = line[end:].lstrip("`*_ ")
+                if (excluded_level is not None or _REF_PREFIX.search(prefix)
+                        or _EXCLUDED_OBJECT.match(suffix)):
+                    continue
             if index in heading_lines:
                 is_def = True
-            if is_table and first_cell and token in first_cell:
-                is_def, kind = True, "registry"
-            if is_table and table_header:
-                column = line[:start].count("|") - 1
+            if is_table:
+                column = line[:start].count("|") - line[:start].count("\\|") - 1
+                if column == owner_column or (owner_column is None and column == 0 and (
+                        not table_header or not _REFERENCE_ROLE.match(table_header[0])
+                        and not _ID_LABEL.fullmatch(_column_name(table_header[0])))):
+                    is_def, kind = True, "registry"
                 header_cell = table_header[column] if 0 <= column < len(table_header) else ""
                 if "事件" in header_cell:
                     is_def, kind = True, "registry"
@@ -267,8 +503,9 @@ def _collect_ids(raw: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[t
                 is_def = True
             if bare_def and bare_def.start(1) == start and bare_def.group(1).rstrip("-") == token:
                 is_def = True
-            if machine_def and machine_def.group(1).rstrip("-") == token:
+            if machine_def and machine_def.start(1) == start and machine_def.group(1).rstrip("-") == token:
                 is_def = True
+                ids.machine_defined.add(token)
             if scenario_def and scenario_def.start(1) == start and scenario_def.group(1) == token:
                 is_def, kind = True, "registry"
             if end < len(line) and line[end] in "（(":
@@ -293,25 +530,25 @@ def _collect_ids(raw: str) -> tuple[dict[str, tuple[int, str]], dict[str, list[t
 
     # 仅在示例行出现且未定义的 ID 整体豁免（格式举例，如 COR-ENTERPRISE_DATA-001）。
     for token, lines_seen in occurrence_lines.items():
-        if token in defined:
+        if token in defined or any(nav for _, nav in referenced.get(token, ())):
             continue
         if all(
             any(marker in raw_line for marker in EXAMPLE_MARKERS)
             for raw_line in (lines[ln - 1] for ln in set(lines_seen))
         ):
             referenced.pop(token, None)
-    return defined, referenced
+    return ids
 
 
 def collect_defined_ids(raw: str) -> set[str]:
     """Return authoritative PRD definition IDs using the shared semantic parser."""
-    defined, _referenced = _collect_ids(raw)
-    return set(defined)
+    return set(collect_prd_ids(raw).defined)
 
 
 def check_dangling_refs(raw: str) -> list[SemFinding]:
     """D2: 引用集 − 定义集 = 悬空引用；定义集 − 引用集 = 孤儿定义。"""
-    defined, referenced = _collect_ids(raw)
+    ids = collect_prd_ids(raw)
+    defined, referenced = ids.defined, ids.referenced
     findings: list[SemFinding] = []
     for token in sorted(set(referenced) - set(defined)):
         sites = referenced[token]
@@ -511,7 +748,9 @@ def _is_example_line(line: str) -> bool:
 
 
 def _table_cells(line: str) -> list[str]:
-    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+    # Remove one pair of delimiters. Empty first/last values keep their columns.
+    interior = line.strip().removeprefix("|").removesuffix("|")
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", interior)]
 
 
 def _markdown_tables(raw: str) -> list[tuple[str, list[str], list[tuple[int, list[str]]]]]:
@@ -525,6 +764,8 @@ def _markdown_tables(raw: str) -> list[tuple[str, list[str], list[tuple[int, lis
     headings = _headings(lines)
     tables: list[tuple[str, list[str], list[tuple[int, list[str]]]]] = []
     index = 0
+    h = 0
+    nearest_heading = ""
     while index + 1 < len(lines):
         line_no = index + 1
         if (
@@ -535,11 +776,9 @@ def _markdown_tables(raw: str) -> list[tuple[str, list[str], list[tuple[int, lis
             index += 1
             continue
         header = _table_cells(lines[index])
-        nearest_heading = ""
-        for _level, title, heading_index in headings:
-            if heading_index >= index:
-                break
-            nearest_heading = title
+        while h < len(headings) and headings[h][2] < index:
+            nearest_heading = headings[h][1]
+            h += 1
         rows: list[tuple[int, list[str]]] = []
         cursor = index + 2
         while cursor < len(lines) and cursor + 1 in visible and lines[cursor].lstrip().startswith("|"):
@@ -556,13 +795,28 @@ def _normalized_topic(value: str) -> str:
 
 
 def _confirmed_status(value: str) -> bool:
-    if re.search(r"未确认|待确认|未关闭|未决定|\b(?:unconfirmed|unresolved|notconfirmed|notclosed|pending|proposed|unapproved)\b", value, re.I):
+    if re.search(r"未确认|待确认|未批准|待批准|未关闭|未决定|\b(?:unconfirmed|unresolved|notconfirmed|notclosed|pending|proposed|unapproved|notapproved)\b", value, re.I):
         return False
-    return bool(re.search(r"已确认|已关闭|已决定|已决策|\b(?:confirmed|closed|resolved|decided)\b", value, re.I))
+    return bool(re.search(r"已确认|已批准|已关闭|已决定|已决策|\b(?:confirmed|approved|closed|resolved|decided)\b", value, re.I))
 
 
-def check_body_decision_conflicts(raw: str) -> list[SemFinding]:
-    """Compare explicit topic AND applicability; ambiguous joins remain candidates."""
+@dataclass(frozen=True)
+class _Decision:
+    ident: str
+    line: int
+    topic: str
+    confirmed: bool
+    scope: dict[str, str]
+    answer: str
+    source: str
+
+    @property
+    def ref(self) -> str:
+        return f"{self.ident}@line {self.line}"
+
+
+def _decision_rows(tables) -> list[_Decision]:
+    """Resolve fields by their role once. Research evidence and owner are not a ruling."""
     records = []
     dimensions = {
         "scope": ("适用范围", "范围", "scope", "市场", "market", "租户", "tenant"),
@@ -570,116 +824,247 @@ def check_body_decision_conflicts(raw: str) -> list[SemFinding]:
         "version": ("适用版本", "版本", "version", "baseline"),
         "period": ("生效时间", "适用时间", "effective", "period"),
     }
-    for heading, header, rows in _markdown_tables(raw):
-        lowered = [re.sub(r"[`*_]", "", cell).strip().casefold() for cell in header]
-        id_col = next((i for i, cell in enumerate(lowered) if re.search(r"\b(?:unk|dec)(?:\s*/\s*(?:unk|rev|dec))*\s*id\b", cell, re.I)), None)
-        topic_col = next((i for i, cell in enumerate(lowered) if any(term in cell for term in ("问题", "冲突", "topic", "question"))), None)
-        status_col = next((i for i, cell in enumerate(lowered) if any(term in cell for term in ("结论", "状态", "status", "decision"))), None)
-        if None in (id_col, topic_col, status_col):
+    for title, header, rows in tables:
+        owner = _identity_column(title, header)
+        if owner is None:
             continue
-        columns = {key: next((i for i, cell in enumerate(lowered) if cell in aliases), None) for key, aliases in dimensions.items()}
+        fields = [_column_name(cell) for cell in header]
+        status = next((i for i, name in enumerate(fields) if name.endswith(("状态", "status"))), None)
+        if status is None:
+            status = next((i for i, name in enumerate(fields) if name in {"结论", "decision", "决议"}), None)
+        if status is None:
+            continue
+        topic = next((i for i, name in enumerate(fields) if re.search(r"问题|冲突|主题|topic|question", name)), None)
+        answer = next((i for i, name in enumerate(fields) if i != status and name in {
+            "决定", "结论", "结论内容", "决议", "裁定", "answer", "decision", "outcome"}), None)
+        sources = [i for i, name in enumerate(fields)
+                   if re.search(r"证据|来源|依据|凭据|回答|evidence|source|^(?:src|evd)id$", name)
+                   and not re.search(r"调研|背景|research", name)]
+        columns = {i: key for key, names in dimensions.items() for i, name in enumerate(fields) if name in names}
         for line_no, cells in rows:
-            if max(id_col, topic_col, status_col) >= len(cells):
+            def cell(i: int | None) -> str:
+                return cells[i].strip(" `*") if i is not None and i < len(cells) else ""
+            ident = cell(owner).upper()
+            if not ident.startswith(("DEC-", "UNK-")) or not ID_RE.fullmatch(ident):
                 continue
-            identity = cells[id_col].strip("`* ").upper()
-            status = _normalized_topic(cells[status_col])
-            confirmed = identity.startswith("DEC-") and _confirmed_status(status)
-            opened = identity.startswith("UNK-") and any(word in status for word in ("未关闭", "开放", "阻断", "待确认", "open", "blocked", "unresolved", "pending"))
-            if not (confirmed or opened):
+            state = _normalized_topic(cell(status))
+            confirmed = ident.startswith("DEC-") and _confirmed_status(state)
+            if not confirmed and not (ident.startswith("UNK-") and re.search(
+                    "未关闭|开放|阻断|待确认|open|blocked|unresolved|pending", state)):
                 continue
-            scope = {key: _normalized_topic(cells[col]) for key, col in columns.items() if col is not None and col < len(cells) and cells[col].strip() not in {"", "-", "待定", "unknown"}}
-            records.append((identity, line_no, _normalized_topic(cells[topic_col]), confirmed, scope))
+            scope = {key: cells[i].strip(" `").casefold() for i, key in columns.items() if i < len(cells)
+                     and cells[i].strip(" `").casefold() not in {"", "-", "待定", "unknown"}}
+            records.append(_Decision(ident, line_no, cell(topic), confirmed, scope, cell(answer),
+                                     "；".join(cell(i) for i in sources if cell(i))))
+    return records
+
+
+def _claim_text(value: str) -> str:
+    """Compare literal wording, preserving decimal points, signs, codes and units."""
+    return value.strip(" `").rstrip("。.")
+
+
+def _incompatible(a: str, b: str) -> bool:
+    """Only explicit opposite operators can prove a contradiction."""
+    if {a.casefold(), b.casefold()} in ({"是", "否"}, {"允许", "禁止"}, {"yes", "no"}, {"true", "false"}):
+        return True
+    for x, y in ((a, b), (b, a)):
+        if x.startswith("允许") and y in {"不" + x, "禁止" + x[2:]}:
+            return True
+        if re.fullmatch("仅[一-龥]{1,20}", x) and re.fullmatch("(?:每个人|所有人|任何人)都?可(?:以)?", y):
+            return True
+    return False
+
+
+def _conflicts(records: list[_Decision]) -> list[SemFinding]:
     findings = []
-    for decision in [x for x in records if x[3]]:
-        for unknown in [x for x in records if not x[3]]:
-            if not decision[2] or decision[2] != unknown[2]:
+    groups: dict[str, dict[tuple, _Decision]] = {}
+    for current in records:
+        topic = _normalized_topic(current.topic)
+        if not topic:
+            continue
+        # Similar question wording suggests a review, not proof of equivalence.
+        key = re.sub(r"^(?:谁有|谁能|是否)", "", topic)
+        prior = groups.setdefault(key, {})
+        # A duplicate formulation is one comparison point. Repeated IDs are
+        # diagnosed separately below, regardless of their wording.
+        fingerprint = topic, current.confirmed, tuple(sorted(current.scope.items())), _claim_text(current.answer)
+        if fingerprint in prior:
+            continue
+        for previous in prior.values():
+            if not (current.confirmed or previous.confirmed):
                 continue
-            shared = set(decision[4]) & set(unknown[4])
-            differing = [key for key in shared if decision[4][key] != unknown[4][key]]
+            a, b = previous.scope, current.scope
             broad = {"全部", "所有", "通用", "全国", "all", "global", "*"}
-            if differing and all(decision[4][key] not in broad and unknown[4][key] not in broad for key in differing):
-                continue  # Explicit distinct applicability labels, not one decision.
-            uncertain = bool(differing or set(decision[4]) != set(unknown[4]))
+            if any(a[k] != b[k] and not {a[k], b[k]} & broad for k in a.keys() & b.keys()):
+                continue
+            ref = f"{previous.ref} vs {current.ref}"
+            uncertain = a != b or topic != _normalized_topic(previous.topic)
+            if previous.confirmed and current.confirmed:
+                one, two = _claim_text(previous.answer), _claim_text(current.answer)
+                if not one or not two or one == two:
+                    continue
+                uncertain |= not _incompatible(one, two)
+                code = "PRD-CONFIRMED-DECISION-CONFLICT"
+                why = "同一问题在相同范围有相互排斥的已确认结论。核对原决定、适用对象与生效期，不按行序覆盖"
+            else:
+                code = "PRD-CONFIRMED-OPEN-UNKNOWN-CONFLICT"
+                why = "同一适用范围的问题同时为已确认和未关闭。核对现行依据和未决分支"
             findings.append(SemFinding(
                 "GAP" if uncertain else "BLOCK",
-                "PRD-DECISION-SCOPE-UNRESOLVED" if uncertain else "PRD-CONFIRMED-OPEN-UNKNOWN-CONFLICT",
-                "同主题的决定与未知项缺少可比的适用范围；先核对对象、范围和版本，不能直接关闭未知项" if uncertain else
-                f"同一适用范围的问题同时为已确认 {decision[0]} 和未关闭 {unknown[0]}；核对现行依据并同步实际状态，不为通过检查改写决定",
-                f"{decision[0]}@line {decision[1]} vs {unknown[0]}@line {unknown[1]}",
+                "PRD-DECISION-SCOPE-UNRESOLVED" if uncertain else code,
+                "两行的主题、适用范围或结论需对照原件确认是否相冲，不能自动合并或覆盖" if uncertain else why,
+                ref,
+            ))
+        prior[fingerprint] = current
+    return findings
+
+
+def check_body_decision_conflicts(raw: str) -> list[SemFinding]:
+    return _conflicts(_decision_rows(_markdown_tables(raw)))
+
+
+def _duplicates(tables) -> list[SemFinding]:
+    findings = []
+    definitions = {}
+    for heading, header, rows in tables:
+        owner = _identity_column(heading, header)
+        if owner is None:
+            continue
+        fields = [_column_name(c) for c in header]
+        for line_no, cells in rows:
+            if owner >= len(cells):
+                continue
+            item_id = cells[owner].upper().strip(" `*")
+            if ID_RE.fullmatch(item_id):
+                for key in _definition_keys(item_id, fields, cells):
+                    definitions.setdefault((item_id, key), []).append(line_no)
+    reported = set()
+    for (item_id, key), lines in sorted(definitions.items()):
+        duplicate = (item_id, tuple(lines))
+        if len(lines) > 1 and duplicate not in reported:
+            reported.add(duplicate)
+            findings.append(SemFinding(
+                "BLOCK", "PRD-DUPLICATE-STABLE-ID-DEFINITION",
+                f"稳定 ID {item_id} 有多处同类定义。核对所列行的对象和范围，保留一处主定义，其他位置引用它",
+                f"{item_id}@lines {','.join(str(item) for item in lines)}",
             ))
     return findings
 
 
 def check_duplicate_stable_id_definitions(raw: str) -> list[SemFinding]:
-    """D7: duplicate authoritative definitions, not legitimate references.
-
-    Only definition-oriented Markdown tables are considered. Trace/mapping/index
-    tables are excluded, and repeated IDs in prose remain ordinary references.
-    """
-    findings: list[SemFinding] = []
-    id_header = re.compile(r"^(?:(?:UNK|REV|DEC)(?:\s*/\s*(?:UNK|REV|DEC))*|(?:REQ|VIEW|AC|ACT|RULE|FLD|STATE|STM|ROLE|FLOW|MOD|REG|EVT|API|INT))\s*ID$", re.I)
-    definitions: dict[str, list[int]] = {}
-    for heading, header, rows in _markdown_tables(raw):
-        if not header or not id_header.match(re.sub(r"[`*_]", "", header[0]).strip()):
-            continue
-        context = (heading + " " + " ".join(header)).casefold()
-        if any(term in context for term in ("追溯", "映射", "索引", "trace", "mapping", "index")):
-            continue
-        for line_no, cells in rows:
-            if not cells:
-                continue
-            match = ID_RE.search(cells[0].upper())
-            if match:
-                definitions.setdefault(match.group(0), []).append(line_no)
-    for item_id, lines in sorted(definitions.items()):
-        unique_lines = sorted(set(lines))
-        if len(unique_lines) < 2:
-            continue
-        findings.append(SemFinding(
-            "BLOCK", "PRD-DUPLICATE-STABLE-ID-DEFINITION",
-            f"稳定 ID {item_id} 在权威定义表中重复定义；保留一个定义，其余位置改为引用或使用新的稳定 ID",
-            f"{item_id}@lines {','.join(str(item) for item in unique_lines)}",
-        ))
-    return findings
+    return _duplicates(_markdown_tables(raw))
 
 
-def check_confirmed_decision_authority(raw: str) -> list[SemFinding]:
-    """D8: a confirmed DEC must cite a human/authoritative decision source."""
-    findings: list[SemFinding] = []
-    for _heading, header, rows in _markdown_tables(raw):
-        lowered = [re.sub(r"[`*_]", "", cell).casefold() for cell in header]
-        id_col = next((i for i, cell in enumerate(lowered) if "id" in cell and "dec" in cell), None)
-        evidence_col = next((i for i, cell in enumerate(lowered) if any(term in cell for term in ("证据", "来源", "回答", "evidence", "source"))), None)
-        status_col = next((i for i, cell in enumerate(lowered) if any(term in cell for term in ("结论", "状态", "status", "decision"))), None)
-        if id_col is None or evidence_col is None or status_col is None:
+_CITATION = re.compile(r"\[([^\]\n]{1,200})\]\(([^()\n]{1,500})\)")
+_ARTICLE = re.compile(r"^\s*(?:第\s*)?([0-9]{1,5})\s*(?:条|[\.、)])\s*(.+)$")
+_INFERRED = re.compile(r"模型(?:推断|建议)|AI\s*(?:inference|suggestion)|竞品做法|原型观察|assumption", re.I)
+_WITHHELD = re.compile(r"(?:未|待|未曾|未经.{0,12})(?:批准|确认|签字|签署)|否决|驳回|无记录|不详|"
+                       r"禁止采纳|不批准|不予(?:批准|采纳)|不同意|not\s+(?:approved|confirmed)|\b(?:denied|rejected)\b", re.I)
+_SIGNED = re.compile(r"\S(?:签字|签署|签批|批复|批准|确认|决定)|(?:approved|confirmed|signed)\s+by\s+\S+|"
+                     r"(?:customer|owner|user)\s+(?:approved|confirmed|decided)", re.I)
+
+
+def _articles(document: Path, name: str) -> dict[str, str] | None:
+    """Index an explicitly cited sibling, not a path supplied by a link outside the folder."""
+    if name.startswith("./"):
+        name = name[2:]
+    if not re.fullmatch(r"[\w\-()（）][\w .\-()（）]{0,180}\.(?:md|txt)", name, re.I):
+        return None
+    try:
+        if document.is_symlink():
+            return None
+        parent = document.resolve(strict=True).parent
+        file = parent / name
+        if (os.path.isreserved(name) if hasattr(os.path, "isreserved") else file.is_reserved()) or file.is_symlink():
+            return None
+        info = file.lstat()
+        limit = 512 * 1024
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            return None
+        if file.resolve(strict=True).parent != parent or document.samefile(file):
+            return None
+        with file.open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit or not data.strip() or b"\0" in data:
+            return None
+        text = data.decode("utf-8-sig")
+    except (OSError, ValueError, RuntimeError):
+        return None
+    articles: dict[str, str] = {}
+    for _, line in _prose_lines(text):
+        if match := _ARTICLE.fullmatch(line):
+            articles[match[1]] = _claim_text(match[2]) if match[1] not in articles else ""
+    return articles
+
+
+def _authority(records: list[_Decision], document: Path | None, raw: str) -> list[SemFinding]:
+    findings = []
+    files: dict[str, dict[str, str] | None] = {}
+    defined = None
+    for row in records:
+        if not row.confirmed:
             continue
-        for line_no, cells in rows:
-            if max(id_col, evidence_col, status_col) >= len(cells):
-                continue
-            item_id = cells[id_col].strip("`* ").upper()
-            if not item_id.startswith("DEC-"):
-                continue
-            status = _normalized_topic(cells[status_col])
-            if not _confirmed_status(status):
-                continue
-            evidence = cells[evidence_col].strip()
-            inferred_only = bool(re.search(r"模型(?:推断|建议)|AI\s*(?:inference|suggestion)|竞品做法|原型观察|assumption", evidence, re.I))
-            authority = bool(re.search(
-                r"\b(?:SRC|EVD)-[A-Z0-9-]+\b|用户|客户|负责人|产品经理|业务方|会议|邮件|工单|合同|法规|制度|签署|批准|确认人|approved\s+by|customer|owner",
-                evidence,
-                re.I,
+        source = row.source
+        words = _CITATION.sub("", source).strip(" 、，；,;。")
+        clauses = [s.strip() for s in re.split(r"[。；;，,]", words) if s.strip()]
+        negative = [s for s in clauses if _WITHHELD.search(s)]
+        positive = any(_SIGNED.search(_INFERRED.sub("", s).strip()) for s in clauses if not _WITHHELD.search(s))
+        reason = ""
+        if not source or source.casefold() in {"-", "无", "待确认", "unknown", "n/a"}:
+            reason = "没有列出决定依据"
+        elif negative and (not positive or any(re.search("此主张|本项|本决定|该项|禁止采纳", s) for s in negative)):
+            reason = "来源写明未获批准、被否决或无记录"
+        elif _INFERRED.search(words) and not (
+                positive and re.search(r"用户|客户|负责人|业务方|签字|签批|签署|approved\s+by|customer|owner", words, re.I)):
+            reason = "只有推断、竞品或原型观察，缺少采纳依据"
+        if reason:
+            findings.append(SemFinding(
+                "BLOCK", "PRD-CONFIRMED-DECISION-NO-AUTHORITY",
+                f"{row.ident} 标为已确认却{reason}。核对对应决定的原话与适用范围，无授权则保留未决",
+                row.ref,
             ))
-            adopted = bool(re.search(r"(?:用户|客户|负责人|业务方).*(?:批准|确认|决定|签署)|approved\s+by|(?:customer|owner|user).*(?:approved|confirmed|decided)", evidence, re.I))
-            if re.search(r"未批准|未确认|未经.{0,12}(?:批准|确认)|尚未.{0,8}(?:批准|确认)|not\s+(?:approved|confirmed)", evidence, re.I):
-                adopted = False
-                authority = False
-            if not evidence or (inferred_only and not adopted) or not authority:
-                findings.append(SemFinding(
-                    "BLOCK", "PRD-CONFIRMED-DECISION-NO-AUTHORITY",
-                    f"已确认决策 {item_id} 没有可复核的人类决定或权威来源；模型推断、竞品做法和原型观察只能保持待确认",
-                    f"{item_id}@line {line_no}",
-                ))
+            continue
+
+        # A citation is a locator. A mismatch, unsafe target or unrecognised
+        # structure is an explicit review gap, never a factual veto.
+        links = _CITATION.findall(source)
+        refs = [m[0] for m in ID_RE.finditer(words) if m[0].startswith(("SRC-", "EVD-"))]
+        if refs and defined is None:
+            defined = collect_defined_ids(raw)
+        if refs and not positive and not links and not any(ref in defined for ref in refs):
+            reason = "仅有本文件中无法定位的来源编号"
+        elif negative and not all(re.search(r"仅为|仅限", text) for text in negative):
+            reason = "同一来源有批准与未批准的说法，请分清所指对象"
+        elif not (links or refs or positive or re.search(r"(?:会议|邮件|工单|合同|法规|制度).+", words)):
+            reason = "来源不能静态定位到具体决定或签认"
+        for label, name in links:
+            if name not in files:
+                files[name] = _articles(document, name) if document and len(files) < 16 else None
+            articles = files[name]
+            if articles is None:
+                reason = "引用未读取。仅检查同目录、可读的 Markdown 或文本原件，其他来源需手工核对"
+                break
+            clause = re.search(r"第\s*([0-9]{1,5})\s*条", label)
+            if not clause:
+                reason = "原件可读，未能定位被引用条款"
+                break
+            passage = articles.get(clause[1])
+            claim = _claim_text(row.answer or row.topic)
+            if not passage or claim != passage:
+                reason = f"无法唯一定位第{clause[1]}条或表述与原句不同，需核对是否支持本行决定"
+                break
+        if reason:
+            findings.append(SemFinding(
+                "GAP", "PRD-DECISION-SOURCE-UNVERIFIED",
+                f"{row.ident} 的来源未核实。{reason}。保留原状态，不据此推断通过或否决",
+                row.ref,
+            ))
     return findings
+
+
+def check_confirmed_decision_authority(raw: str, *, document: Path | None = None) -> list[SemFinding]:
+    return _authority(_decision_rows(_markdown_tables(raw)), document, raw)
 
 
 def check_acceptance_falsifiability(raw: str) -> list[SemFinding]:
@@ -1003,8 +1388,10 @@ def check_pending_execution(raw: str) -> list[SemFinding]:
     return findings
 
 
-def run_semantic_checks(raw: str) -> list[SemFinding]:
+def run_semantic_checks(raw: str, *, document: Path | None = None) -> list[SemFinding]:
     """Run bounded semantic invariants wired into ``gate --profile prd``."""
+    tables = _markdown_tables(raw)
+    decisions = _decision_rows(tables)
     return [
         *check_pending_execution(raw),
         *check_dangling_refs(raw),
@@ -1013,9 +1400,9 @@ def run_semantic_checks(raw: str) -> list[SemFinding]:
         *check_guard_contradiction(raw),
         *check_enum_cardinality(raw),
         *check_enum_value_coverage(raw),
-        *check_body_decision_conflicts(raw),
-        *check_duplicate_stable_id_definitions(raw),
-        *check_confirmed_decision_authority(raw),
+        *_conflicts(decisions),
+        *_duplicates(tables),
+        *_authority(decisions, document, raw),
         *check_acceptance_falsifiability(raw),
         *check_representation_gap(raw),
     ]
@@ -1028,7 +1415,7 @@ def main() -> int:
     if not args.document.is_file():
         print(f"BLOCK: GATE-NOT-FILE: 输入 PRD 不存在: {args.document}")
         return 1
-    findings = run_semantic_checks(args.document.read_text(encoding="utf-8"))
+    findings = run_semantic_checks(args.document.read_text(encoding="utf-8"), document=args.document)
     for item in findings:
         ref = f" [{item.ref}]" if item.ref else ""
         print(f"{item.severity}: {item.code}: {item.message}{ref}")

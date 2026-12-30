@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Detect !important, utility and generic-state selector pollution in prototypes.
+"""Check prototype styles, controls and explicit pixel font-size declarations.
+
+Check relative sizes, SVG user units, conditional rules and the actual
+cascade in the browser at the intended viewport.
 
 CSS-only kinds: hidden-without-display-none, hidden-selector-pollution,
 generic-state-selector-pollution, important-pollution, duplicate-hidden-rules,
@@ -20,7 +23,9 @@ from pathlib import Path
 
 STYLE_BLOCK = re.compile(r"<style\b[^>]*>(.*?)</style>", re.I | re.S)
 RULE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
-FONT_SIZE = re.compile(r"font-size\s*:\s*([0-9]*\.?[0-9]+)\s*px", re.I)
+FONT_SIZE = re.compile(r"font-size\s*:\s*([0-9]*\.?[0-9]+)px\s*(!\s*important)?", re.I)
+CSS_LITERAL = re.compile(r"""/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.)*(?:"|\Z)|'(?:[^'\\]|\\.)*(?:'|\Z)""", re.S)
+# Local prototype review threshold, not a guarantee of rendered legibility.
 MIN_FONT_PX = 11.0
 CLASS_IN_SELECTOR = re.compile(r"\.([A-Za-z_-][\w-]*)")
 EXACT_HIDDEN_SELECTOR = re.compile(r"(?<![\w-])\.hidden(?![\w-])")
@@ -32,12 +37,50 @@ NAV_ITEM_CLASS = re.compile(r"-(item|link|btn|button)$", re.I)
 NAV_TESTID = re.compile(r"(?:^|[-_])(?:nav|tab|tabs|tab-bar)(?:[-_]|$)", re.I)
 
 
+def _pixel_size(style: str, previous=None) -> tuple[bool, str] | None:
+    """Compare explicit px declarations only. Ignore custom properties and quoted text."""
+    if "font-size" not in style.lower():
+        return previous
+    declarations = CSS_LITERAL.sub(lambda m: " " if m[0].startswith("/*") else '""', style)
+    for declaration in declarations.split(";"):
+        match = FONT_SIZE.fullmatch(declaration.strip())
+        if match and (not previous or match[2] or not previous[0]):
+            previous = (bool(match[2]), match[1])
+    return previous
+
+
+def _check_size(findings: list[dict[str, str]], selector: str, value: str) -> None:
+    if float(value) < MIN_FONT_PX:
+        findings.append({
+            "kind": "unreadable-type-scale",
+            "selector": selector,
+            "detail": f"Declared font-size {value}px is below the {MIN_FONT_PX:g}px prototype check threshold.",
+        })
+
+
+def _check_style_sizes(css: str, findings: list[dict[str, str]]) -> None:
+    # Combine exact selector repeats only within a run of sibling rules.
+    # Crossing a block boundary (e.g. @media) or style sheet resets the scope.
+    sizes: dict[tuple[int, str], tuple[bool, str]] = {}
+    scope = end = 0
+    for rule in RULE.finditer(css):
+        if rule.start() != end:
+            scope += 1
+        end = rule.end()
+        key = scope, rule[1].strip()
+        if size := _pixel_size(rule[2], sizes.get(key)):
+            sizes[key] = size
+    for (_, selector), (_, value) in sizes.items():
+        _check_size(findings, selector, value)
+
+
 class _PrototypeHTMLParser(HTMLParser):
     """Collect elements with their classes, data-action and enclosing page container."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.elements: list[dict[str, object]] = []
+        self.sizes: list[tuple[str, str]] = []
         self._stack: list[tuple[str, str, int]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -56,6 +99,12 @@ class _PrototypeHTMLParser(HTMLParser):
 
     def _record(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         data = dict(attrs)
+        size = _pixel_size(data.get("style") or "")
+        if not size and data.get("font-size") and (tag == "svg" or any(t == "svg" for t, _, _ in self._stack)):
+            size = _pixel_size("font-size:" + data["font-size"])
+        if size:
+            ref = "#" + data["id"] if data.get("id") else f"{tag} (line {self.getpos()[0]})"
+            self.sizes.append((ref, size[1]))
         page = next((testid for _, testid, _ in reversed(self._stack) if testid.startswith("page-")), "")
         self.elements.append({
             "tag": tag,
@@ -79,6 +128,8 @@ def _scan_html(text: str, css: str) -> list[dict[str, str]]:
     parser = _PrototypeHTMLParser()
     parser.feed(text)
     findings: list[dict[str, str]] = []
+    for ref, value in parser.sizes:
+        _check_size(findings, ref, value)
 
     covered_classes: set[str] = set()
     for selector_raw, _ in RULE.findall(css):
@@ -166,13 +217,8 @@ def scan(text: str) -> list[dict[str, str]]:
             allowed = selector.strip() == ".hidden" and re.search(r"display\s*:\s*none\s*!important", declaration, re.I)
             if not allowed:
                 findings.append({"kind": "important-pollution", "selector": selector, "detail": declaration.strip()})
-        for size in FONT_SIZE.findall(body):
-            if float(size) < MIN_FONT_PX:
-                findings.append({
-                    "kind": "unreadable-type-scale",
-                    "selector": selector,
-                    "detail": f"font-size {size}px is below the {int(MIN_FONT_PX)}px minimum readable size",
-                })
+    for part in css_parts:
+        _check_style_sizes(part, findings)
     if len(hidden_rules) > 1:
         findings.append({"kind": "duplicate-hidden-rules", "selector": ".hidden", "detail": f"{len(hidden_rules)} definitions found"})
     class_values = re.findall(r"\bclass\s*=\s*[\"']([^\"']*)[\"']", text, re.I)
@@ -185,7 +231,7 @@ def scan(text: str) -> list[dict[str, str]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("document", type=Path)
     parser.add_argument("--format", choices=["text", "json"], default="text")
     args = parser.parse_args()
@@ -199,13 +245,12 @@ def main() -> int:
     findings = scan(args.document.read_text(encoding="utf-8"))
     if args.format == "json":
         print(json.dumps({"findings": findings}, ensure_ascii=False, indent=2))
+    elif not findings:
+        print("PASS: no findings in checked CSS or literal px sizes. Verify rendered text in the browser.")
     else:
         for item in findings:
             print(f"FAIL: {item['kind']} [{item['selector']}]: {item['detail']}")
-    if findings:
-        return 1
-    print("PASS: prototype CSS utilities, state selectors, control styling, type scale and navigation are clean")
-    return 0
+    return 1 if findings else 0
 
 
 if __name__ == "__main__":

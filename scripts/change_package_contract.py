@@ -8,15 +8,31 @@ tracebacks when they receive an invalid package directly.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unicodedata import normalize
 
 import yaml
 
 
 class ChangeContractError(ValueError):
     """A bounded, user-actionable Change Package input failure."""
+
+
+def meaningful(value: object) -> bool:
+    """Reject empty or wholly unresolved declarations, never a substring in a source."""
+    if not isinstance(value, str):
+        return False
+    token = normalize("NFKC", value).casefold().strip(" \r\n\t\u200b\ufeff。.,!?:;-")
+    if not token.strip() or re.fullmatch(r"\{[\w /.-]*\}", token):
+        return False
+    # A source ID, path or substantive sentence can contain the same words.
+    return not re.fullmatch(
+        r"unknown|pending|tbd|tbc|todo|not[ _-]applicable|n/a|无|未知|不适用|"
+        r"(?:尚?未|待)(?:定|决|补充?|确认|核实|审批|批准|决定)", token
+    )
 
 
 def load_yaml_mapping(path: Path, *, label: str) -> dict[str, Any]:

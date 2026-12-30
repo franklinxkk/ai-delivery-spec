@@ -15,7 +15,7 @@ for _candidate in (SCRIPT_DIR, SCRIPT_DIR / "validators"):
 import yaml
 from jsonschema import Draft202012Validator
 from requirement_contract import string_list
-from validate_prd_semantics import collect_defined_ids
+from validate_prd_semantics import collect_defined_ids, collect_prd_ids
 
 
 
@@ -1098,7 +1098,8 @@ class HandoffChecks:
                 affected_consumers=("product", "frontend", "backend", "qa", "coding_agent"),
             )
         expected_prd_hash = self._sha256(prd)
-        prd_baseline_ids = collect_defined_ids(prd)
+        prd_ids = collect_prd_ids(prd)
+        prd_baseline_ids = set(prd_ids.defined)
         section_projection_paths=set()
         for review_path, review_document in self.review_workspace_contracts:
             if review_path not in prototype_resolved:
@@ -1228,13 +1229,10 @@ class HandoffChecks:
         frontmatter = self._frontmatter(prd)
         declared_views = {str(item).upper() for item in frontmatter.get("page_contract_view_ids", []) if item}
         prd_actions = {item.upper() for item in re.findall(r"\bACT-[A-Z0-9-]+\b", prd, re.I)}
-        prd_ac_refs = {item.upper() for item in re.findall(r"\bAC-[A-Z0-9-]+\b", prd, re.I)}
+        prd_ac_refs = {item for item in prd_baseline_ids if item.startswith("AC-")}
         prd_field_refs = {item.upper() for item in re.findall(r"\bFLD-[A-Z0-9-]+\b", prd, re.I)}
         prd_metric_refs = {item.upper() for item in re.findall(r"\bMETRIC-[A-Z0-9-]+\b", prd, re.I)}
-        machine_ac_defs = {
-            item.upper()
-            for item in re.findall(r"(?m)^\s*(?:-\s+)?id:\s*['\"]?(AC-[A-Z0-9-]+)\b", prd, re.I)
-        }
+        machine_ac_defs = prd_ids.machine_defined
         prototype_views: set[str] = set()
         prototype_actions: set[str] = set()
         prototype_acs: set[str] = set()

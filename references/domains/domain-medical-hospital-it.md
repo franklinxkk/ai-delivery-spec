@@ -67,13 +67,16 @@ before PRD signoff.
   pharmaceutical manufacturing, insurance claim adjudication independent of
   hospital workflow, and public-health command systems outside hospital IT.
 
-### Current Baseline and Change Watch (verified 2026-08-29)
+### Current Baseline and Change Watch
 
 | Evidence class | Current signal | Requirement effect |
 |---|---|---|
-| binding_baseline | `KS-MEDICAL-AI-PLUS-2025`, `KS-MEDICAL-MUTUAL-RECOGNITION-2024`, `KS-MEDICAL-TERTIARY-EVAL-2025` | declare clinical owner, applicable institution/scope, data quality, negative/exception list, human judgment, AI safety, trace and local implementation before deriving scope or acceptance |
-| design_guidance | `KS-MEDICAL-THREE-IN-ONE-2025` and the published smart-service/clinical/management evaluation tracks | retain track-specific evidence and cross-system data lineage; do not collapse evaluation semantics without an official replacement |
-| change_watch | market discussion reports a possible “digital-intelligent hospital” consolidated evaluation transition but cites no publicly accessible replacement standard | for 2026-2027 projects, preserve adaptable evidence mapping and re-check NHC sources; “four-in-one is mandatory” is prohibited until a primary source is verified |
+| binding_baseline | 三级医院评审 `KS-MEDICAL-TERTIARY-EVAL-2025` | 2025年版印发时废止2022年版及其实施细则。核医院类别、评审周期和当地实施要求，再确定日常数据与质量证据。 |
+| binding_baseline | 人工智能医疗应用 `KS-MEDICAL-AI-PLUS-2025` | 按服务对象、用途与风险核对评测、授权和安全监测。政策列举的应用场景不能代替产品准入、院方批准或临床决定。 |
+| design_guidance | 三级公立医院绩效监测 `KS-MEDICAL-THREE-IN-ONE-2025` | 使用2025版时区分电子病历、智慧服务、智慧管理。绩效监测与等级评审分别查依据，三级公立中医医院另查适用手册。 |
+| change_watch | 年度监测通知、区域互认清单、院内制度 | 保存业务日期对应的依据和实际生效范围。对拟合并的评价指标，先找正式文件及替代关系，不能据传闻改写历史。 |
+
+**互联互通**　采用 FHIR 时核双方发布版本、资源约束和实际支持的操作，R5 示例见 `KS-MEDICAL-FHIR-R5`。采用 DICOM 时核双方一致性声明，`KS-MEDICAL-DICOM-CURRENT` 本次读到 PS3.1 2026e。用同一检查验证影像能否正确归人、调阅及关联已签报告。标准更新不自动改变院内部署版本，传输成功也不能证明检查结果已获临床互认。
 
 ### AI Transformation Horizon
 
@@ -130,13 +133,13 @@ clinical workflow, and legally traceable evidence.
 | Patient | identity, MPI link, demographics, contact, consent | active / merged / archived / restricted | patient identity must be deduplicated and auditable |
 | Encounter | outpatient visit, inpatient admission, department, attending team | registered / in_consultation / admitted / completed / archived | scope for most clinical records and orders |
 | ClinicalOrder | medication, lab, imaging, treatment, nursing order | draft / submitted / verified / executed / stopped / cancelled | execution requires role and department authority |
-| MedicalRecord | note, diagnosis, procedure, discharge summary, amendment | draft / submitted / signed / archived / amended | signed records need versioned amendment, not silent overwrite |
+| MedicalRecord | note, diagnosis, procedure, discharge summary, amendment | draft / submitted / signed / archived / amendment_requested / amendment_authorized / amended | distinguish signed and archived state, approval and actual amendment |
 | LabReport | specimen, test item, result, critical value, reviewer | sample_collected / tested / reviewed / published / acknowledged | critical values require closed-loop acknowledgement |
 | ImagingStudy | request, image, AI pre-analysis, report, signature | requested / acquired / ai_analyzed / radiologist_reviewed / signed / published | AI output is draft evidence, not final report |
 | Prescription | drug items, dosage, review, dispensing | draft / doctor_signed / pharmacist_reviewed / dispensed / cancelled | pharmacist review and contraindication handling are explicit |
 | QualityEvent | defect, rule, owner, rectification, evidence | detected / assigned / rectifying / verified / closed | includes medical quality, record quality, and safety issues |
 | InfectionAlert | patient, pathogen/risk, department, isolation/reminder action | detected / notified / acknowledged / resolved | must not create clinical orders automatically unless policy allows |
-| ResearchDataRequest | cohort condition, data scope, approval, export package | applied / ethics_approved / data_committee_approved / desensitized / delivered / closed | research data release must be approved and traceable |
+| ResearchDataRequest | cohort condition, data scope, approval, export package | applied / applicability_reviewed / ethics_cleared / data_use_approved / prepared / delivered / closed | retain grounds for ethics clearance and separate authority for release |
 | AIInferenceRecord | input reference, model, prompt/version, output, confidence, reviewer | generated / shown / accepted / modified / rejected / suppressed | required for medical AI audit and regression |
 
 ## Domain Events
@@ -182,7 +185,8 @@ Encounter: registered -> in_consultation -> completed -> archived
 Encounter: registered -> admitted -> completed -> archived
 
 MedicalRecord: draft -> submitted -> signed -> archived
-MedicalRecord: archived -> amended -> signed -> archived
+MedicalRecord: archived -> amendment_requested -> amendment_authorized -> amended -> signed -> archived
+MedicalRecord: amendment_requested -> denied (original record remains archived)
 
 ClinicalOrder: draft -> submitted -> verified -> executed
 ClinicalOrder: submitted | verified -> stopped | cancelled
@@ -277,6 +281,18 @@ medical_ai_context_source:
 
 ## Core Workflows
 
+**外院检验结果互认与复查**　挖掘需求时，拿一笔患者投诉重复收费的就诊记录，请接诊医师、检验科和收费岗按时间还原当时看到了哪份报告、哪项可用、谁决定复查、哪条费用实际入账。若医师已采用外院结果而收费组套仍含该项，先查组套拆分和计费。若医师当时看不到报告，先查授权、患者匹配和到达时间。分别验证改动能否消除这笔损失。适用条件见 `KS-MEDICAL-RECOGNITION-RULES-2022`。
+
+**适用依据**　检查检验结果不包含医师的诊断结论。核对来源机构、互认地域与标识、项目、参考时限、质量要求和负面清单。接诊医师确认符合条件且满足诊疗需要时，不重复检查检验，不通过组套重复收费。病情变化致原结果难以满足诊疗需要等情形可复查，向患者说明目的与必要性。见 `KS-MEDICAL-RECOGNITION-RULES-2022` 第2、12至13、16至19、21条及 `KS-MEDICAL-MUTUAL-RECOGNITION-2024`。
+
+**项目映射**　2026-11-01 起实施的两项推荐性卫生行业标准分别涉及临床检验互认的实验室与项目质量条件、常用检验项目名称及代码。采用时由检验科核对质量评价、方法和适用参考区间，映射时看分析物、标本类型与标度。血清或血浆葡萄糖定量（1700104A）和尿液葡萄糖定量（1700110A）不能因都叫“葡萄糖”而合并。两项标准不直接定义影像互认。见 `KS-MEDICAL-LAB-885-2026` 第4章、`KS-MEDICAL-LAB-886-2026` 表1第219、220项。
+
+**交接示例**　同一次就诊拟开 A、B 两项，外院报告仅 A 符合条件且医师确认采用。原型、医嘱、检验和收费系统使用同一就诊、报告版本与项目对应关系。重开后能查到 A 的来源和采用人，只有 B 进入新执行清单和相应项目收费。若只换成不同标本的报告，不能自动抵掉 A。医师确需复查时保留依据和说明，核对实际执行项目及当地收费政策。
+
+**失败与回归**　假设 B 的医嘱已生效但收费回执超时，显示收费待核对，按原请求查询收费结果，未查明前不重复开单扣费。报告更正则保留当时采用的版本和新版本，由接诊团队复核对既有医嘱的影响。用隔离数据从接诊工作站操作，分别核对检验待执行项、收费明细和重开记录。模拟回执只证明模拟路径。
+
+**效果验证**　若目标是减少组套重复收费，可按同科室、同项目范围和等长观察期，按就诊与项目去重，以独立复核确认已采用且无需复查的项目数为分母，统计仍发生重复收费的比例，后续退费另记。对照改前水平，同时查应复查却被拦的病例。证据不足单列，分母为零不报零发生率。
+
 **中文阅读提示**
 
 **检验检查**（化验、检查报告、检验报告、laboratory、diagnostic）：申请、采样、执行、结果审核与发布须保持对象一致，迟到或更正结果保留来源。
@@ -337,7 +353,7 @@ Mobile/field rules:
 
 **中文阅读提示**
 
-**医疗互认**（结果互认、检查互认、mutual recognition）：区分可交换、可读取与可用于医疗决策；适用范围和来源有效性需要核实。来源目录条目 `KS-MEDICAL-MUTUAL-RECOGNITION-2024`。
+**医疗互认**（结果互认、检查互认、mutual recognition）　区分可交换、可读取和可用于本次诊疗。具体分支见本页“外院检验结果互认与复查”。`KS-MEDICAL-MUTUAL-RECOGNITION-2024`
 
 **医疗隐私**（健康数据、医疗数据、患者隐私、health data）：读取、导出、共享和代理访问须继承患者数据权限及用途边界。
 
@@ -349,8 +365,8 @@ Mobile/field rules:
 - Clinical accountability: AI may produce draft suggestions only. Final
   diagnosis, prescription, report, discharge, and record signature remain human
   responsibilities.
-- Medical record integrity: signed/archived content uses versioned amendment
-  with reason and audit trail.
+- **归档病历修改**　按 `KS-MEDICAL-EMR-2017` 第14至17条，核操作人、权限与时限。归档后原则上不得修改，特殊情况确需修改的，经医疗机构医务部门批准后修改并留痕。申请、批准、实际修改分别记录，批准本身不能改变原文。
+- **临时访问与院外病历**　进修人员的范围和期限受培训约束，外部服务商按授权目的、范围和期限访问。接收外单位病历时核实来源合法性、完整性及安全性，留接收、存储和使用记录。验证已打开的页面在授权到期后不能继续调阅或导出。见 `KS-MEDICAL-EMR-2025`、`KS-MEDICAL-CYBERSECURITY-2022`。
 - Lawful basis and authorization: verify the purpose-specific legal basis and permitted scope for diagnosis/treatment, research and patient services. Where consent is legally required, check the applicable consent; do not make consent the sole legal basis or treat one consent as unlimited permission.
 - Research and export: record ethics-review applicability, the responsible institutional data-use authority, required privacy treatment, export purpose, recipient, retention and deletion/return evidence. KS-MEDICAL-ETHICS-2023 article 32 provides limited exemption conditions, not a blanket waiver for de-identified data. An accountable applicability decision is required; AI cannot self-exempt a study. An exemption does not remove other lawful-basis and data-use obligations.
 - Signature evidence follows the adopted valid method; PKI/CA-specific checks apply when that method is used.
@@ -369,7 +385,7 @@ Mobile/field rules:
 | MED-001 | Imaging AI returns a suspected lesion with low confidence | recommendation is suppressed or marked draft; radiologist can review, edit, reject, and sign final report |
 | MED-002 | LIS publishes a critical potassium value | owner receives notification; acknowledgement SLA starts; action/evidence is recorded; overdue escalates |
 | MED-003 | Patient attempts internet follow-up without valid consent or unsupported scope | system blocks consequential service and routes to offline/manual guidance |
-| MED-004 | Doctor edits an archived discharge summary | system creates amendment version with reason, signer, time, before/after evidence |
+| MED-004 | Doctor requests correction of an archived discharge summary under `KS-MEDICAL-EMR-2017` | Without required medical affairs approval the original remains unchanged. After approval recheck scope, preserve reason, signer, time and both texts on actual amendment |
 | MED-005 | Pharmacist rejects a prescription due contraindication | prescription returns to doctor with reason; audit and intervention record are visible |
 | MED-006 | Infection alert detects cross-department transfer risk | alert follows patient and notifies both responsible departments without auto-creating clinical orders |
 | MED-007 | Researcher requests identifiable patient data beyond approval scope | export is blocked; request must be revised or re-approved |

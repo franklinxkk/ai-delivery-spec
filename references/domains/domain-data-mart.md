@@ -72,7 +72,7 @@ as mandatory features for every project.
 | model-data-scene flywheel | dataset delivery becomes continuous supply and evaluation | model/evaluation/app feedback creates traceable dataset changes without polluting held-out tests |
 | asset and value management | registration, accounting, valuation and financing become connected but separate workflows | no credential or appraisal automatically becomes accounting recognition, ownership judgment, or guaranteed value |
 
-### Current Baseline and Change Watch (verified 2026-08-29)
+### Current Baseline and Change Watch
 
 | Evidence class | Current signal | Requirement effect |
 |---|---|---|
@@ -80,7 +80,7 @@ as mandatory features for every project.
 | product_pattern | `KS-DATASET-PLATFORM-2026`, `KS-DATA-SECURITY-CASES-2026`, `KS-DATA-COMPLIANCE-SANDBOX-2026` | learn dataset cards, participant identity, digital contracts, usage control, audit, bounded experiments and exit; cases do not prove a universal architecture |
 | change_watch | sector rules, regional exchange mechanics, price/settlement, accounting and cross-border scope remain project-specific | register jurisdiction and accountable-source gaps; never let a dataset card, sandbox or registration credential silently prove rights, quality, value or lawful use |
 
-Partial source review 2026-11-13: `KS-DATA-LABEL-DEMAND-20261031` reinforces demand-led datasets and application-effect follow-up in the named pilot program. For an in-scope dataset supply workflow, relate the demand, delivered dataset version, quality evidence and observed application outcome. This corroborates the existing feedback loop; the meeting report does not mandate registration by every dataset owner or prove a completed outcome.
+Demand-led supply: `KS-DATA-LABEL-DEMAND-20261031` reinforces demand-led datasets and application-effect follow-up in the named pilot program. For an in-scope dataset supply workflow, relate the demand, delivered dataset version, quality evidence and observed application outcome. This corroborates the existing feedback loop; the meeting report does not mandate registration by every dataset owner or prove a completed outcome.
 
 ### AI Transformation Horizon
 
@@ -419,6 +419,14 @@ data_agent_contract:
 | Runbook | freshness, incident, rollback, cost, access review, retirement |
 
 ## Core Workflows
+
+### 可信数据空间里，谁能拿走哪种结果
+
+**先还原一次数据交付。** 用数方反馈“开通了还是拿不到”。请他重做最近一次失败的分析，比较同一账户能完成的任务。停在找不到版本、算不出指标、只许在空间内做**受控计算**，还是导出以后对方读不进？先查现有授权和真实消费记录。若受限的是明细外发，可比较交付汇总结果与申请扩大用途的价值和风险。
+
+**把选择交给接手人。** 假设双方负责人已约定“乙可在空间内按周计算停机时长，只能带出汇总”。产品在取数入口说明可用范围和申请去向。开发让下载、定时发送和问数引用按同一授权判断。测试用乙的一份获准汇总和一份受限明细试交付，确认前者在接收端确实能读，后者不产生可转发链接。若任务排队期间授权变更，先问清以何时为准、旧交付如何处理，再写入这个模块。上线对比同类申请中完成实际使用的比例与误发记录，不能用目录条数证明获益。
+
+**追溯依据。** 登记、授权运营和具体协议解决不同问题。`KS-DATA-PUBLIC-REGISTER-2025`、`KS-DATA-PUBLIC-AUTH-2025` 只在相应范围使用。第二批试点通知 `KS-DATA-TRUSTED-PILOT-202611` 提供主体、授权证据与成效跟踪线索，2026 年 12 月填报和推荐期限已过。试点条件不约束所有数据产品。若采用 OpenLineage，同一实体同名 facet 再次发送会替换原值，验证接收方还能否还原交付时的许可范围。血缘记录本身不授予访问权。`KS-DATA-OPENLINEAGE`
 
 **中文阅读提示**
 

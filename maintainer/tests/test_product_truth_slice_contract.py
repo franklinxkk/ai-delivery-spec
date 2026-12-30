@@ -252,16 +252,48 @@ def test_cli_scope_hides_whether_an_unreadable_target_exists(publishing, tmp_pat
             if gap["source"] == "supersedes"] == [("missing_source", target)]
 
 
+@pytest.mark.parametrize("encoding", ["cp1252", "gbk"])
+def test_standalone_query_utf8_help_and_error(monkeypatch, tmp_path, encoding):
+    monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    script = "query_product_truth.py"
+    help_text = run(script, "--help")
+    assert help_text.returncode == 0
+    assert "退出码" in help_text.stdout and "closure.gaps" in help_text.stdout
+    output = tmp_path / "切片.yaml"
+    missing = run(script, "--truth", tmp_path / "未提供.yaml", "--id", "R1", "--output", output)
+    assert missing.returncode == 2 and "未提供.yaml" in missing.stderr
+    assert not output.exists()
+
+
+def test_standalone_query_reports_written_slice_under_legacy_encoding(monkeypatch, publishing, tmp_path):
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    output = tmp_path / "切片.yaml"
+    seed = publishing["requirements"][0]["id"]
+    result = run("query_product_truth.py", "--truth", PUBLISHING, "--id", seed, "--output", output)
+    assert result.returncode == 0 and "切片.yaml" in result.stdout
+    assert yaml.safe_load(output.read_bytes())["closure"]["status"] == "complete"
+
+
 def test_cli_distinguishes_a_missing_source_from_a_scope_cut(publishing, tmp_path):
     seed = publishing["requirements"][0]["id"]
     restricted_target = publishing["requirements"][0]["source_refs"][0]
     public_cli = "ai_delivery_spec_cli.py"
+    for entry in [(public_cli, "query-truth"), ("query_product_truth.py",)]:
+        help_text = run(*entry, "--help")
+        assert help_text.returncode == 0
+        assert all(term in help_text.stdout for term in ("0", "partial", "closure.status", "closure.gaps"))
+    full = tmp_path / "full.yaml"
+    complete = run(public_cli, "query-truth", "--truth", PUBLISHING, "--id", seed, "--output", full)
+    assert complete.returncode == 0 and "PASS" in complete.stdout
+    closure = yaml.safe_load(full.read_bytes())["closure"]
+    assert closure["status"] == "complete" and not closure["gaps"]
     scoped_state = tmp_path / "state.yaml"
     state_hash = write_scoped_state(PUBLISHING, scoped_state, [seed], [restricted_target])
     output = tmp_path / "partial.yaml"
     limited = run(public_cli, "query-truth", "--truth", PUBLISHING, "--id", seed, "--include-reverse",
                   "--execution-state", scoped_state, "--output", output)
     assert limited.returncode == 0 and "PARTIAL" in limited.stdout, limited.stdout + limited.stderr
+    assert "closure.status" in limited.stdout and "closure.gaps" in limited.stdout
     assert restricted_target not in limited.stdout + limited.stderr
     result = yaml.safe_load(output.read_bytes())
     assert set(record_ids(payload(result))) == {seed}

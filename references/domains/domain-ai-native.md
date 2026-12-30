@@ -51,7 +51,7 @@ core section headings used here and in `domain-module-template.md`.
   safety, enforcement, account closure, payment, or irreversible business
   actions without explicit authorized human accountability.
 
-### Current Baseline and Change Watch (verified 2026-08-29)
+### Current Baseline and Change Watch (selected sources checked 2026-12-20)
 
 | Evidence class | Current signal | Requirement effect |
 |---|---|---|
@@ -60,7 +60,9 @@ core section headings used here and in `domain-module-template.md`.
 | change_watch | `KS-AI-NIST-AGENT-STANDARDS-2026` and `KS-AI-AGENT-SECURITY-DRAFT-2026` signal stronger identity, permission, tool, data, log and shutdown controls | use them for threat modeling and re-verification only; initiatives, consultations and draft projects cannot create a compliance hard stop |
 | compatibility guard | the official versioning page still lists MCP 2026-07-28 as current; deprecated features remain supported during their stated transition | never silently break older clients; record supported versions, deprecated paths, fallback and coexistence evidence; protocol status does not prove a particular SDK or host has migrated |
 
-**MCP Windows 安全边界** — Partial source review 2026-11-13: `KS-AI-MCP-SERVERS-SECURITY-20261111` separates protocol compatibility from implementation safety. Record the deployed package/version, OS and relevant advisory; a read-only tool or allowed directory is not proof of confinement. Validate untrusted repository configuration, symlink/junction boundaries and fetch network destinations where those tools are used. A fixed version does not prove every platform boundary is closed. This does not require every AI product to use these servers.
+**MCP 工具补参**（多轮请求、input_required、恢复调用）。采用 `KS-AI-MCP-2026-07-28` 时，每次请求声明版本。没有共同版本时说明不兼容，不能假装已调用。工具返回 `input_required` 时回到发起人补齐该次输入，按协议带回回答和服务端给出的请求状态。区分缺参数、缺授权和执行报错。补参后对象或权限已变，按当前条件处理，不能沿用旧授权越界执行。
+
+**MCP Windows 安全边界** — `KS-AI-MCP-SERVERS-SECURITY-20261111` separates protocol compatibility from implementation safety. Record the deployed package/version, OS and relevant advisory; a read-only tool or allowed directory is not proof of confinement. Validate untrusted repository configuration, symlink/junction boundaries and fetch network destinations where those tools are used. A fixed version does not prove every platform boundary is closed. This does not require every AI product to use these servers.
 
 ### AI Transformation Horizon
 
@@ -77,6 +79,8 @@ core section headings used here and in `domain-module-template.md`.
 First-Principles Product Logic: AI-native product judgment must start from work physics, not tool hype. Claude,
 Codex, Trae, OpenClaw/Lobster-class tools, WorkBuddy-class internal assistants,
 and new agent platforms are delivery surfaces. They are not the product logic.
+
+**派单助手**。 让调度员拿一封最近转错组的邮件，指出哪句话决定派给谁，拿什么证明对方收到了。延误发生在读懂来意、查当前值班组，还是对方没收到？若分组只看固定产品编码，先用现有路由复跑。若同一编码下“想取消”和“撤回取消申请”去向相反，再用这对样本比较人工、规则和模型。由业务明确本次只给建议还是允许派单，以及漏派和错派各有什么代价。
 
 Use these first principles before selecting features:
 
@@ -166,8 +170,10 @@ AIUseCase: idea -> shaped -> specified -> evaluated -> launched -> monitored -> 
 AgentDefinition: draft -> test_ready -> approved -> active -> deprecated | suspended
 PromptVersion: draft -> candidate -> evaluated -> active -> rolled_back | archived
 AgentRun: created -> retrieving_context -> reasoning -> completed (authorized answer with no consequential write)
-AgentRun: reasoning -> tool_pending -> completed (explicitly authorized bounded action)
-AgentRun: reasoning | tool_pending -> human_review -> completed (required approval bound to the action/content version)
+AgentRun: reasoning -> tool_pending -> completed (authorized action with verified outcome)
+AgentRun: reasoning | tool_pending -> human_review -> revalidate -> tool_pending | refused
+AgentRun: tool_pending -> awaiting_input -> revalidate
+AgentRun: tool_pending -> outcome_unknown -> reconcile -> completed | failed | outcome_unknown
 AgentRun: reasoning | tool_pending -> refused | failed | fallback
 ChildAgent: queued -> running -> waiting_on_tool | progress_visible -> completed | failed | cancelled
 HumanReview: pending -> approved | edited_and_approved | rejected | escalated
@@ -191,19 +197,23 @@ State consistency:
 
 | Metric | Caliber | Owner |
 |---|---|---|
-| task_success_rate | reviewed runs that complete user goal without material correction | product + QA |
-| human_edit_rate | approved outputs requiring user/reviewer edits | product ops |
-| refusal_correctness | unsafe/unsupported/unauthorized requests correctly refused | risk owner |
-| tool_call_error_rate | failed or blocked tool calls / total tool calls | engineering |
-| grounded_answer_rate | answers with valid context citations / answer runs | AI engineer |
+| task_success_rate | distinct eligible tasks reaching the agreed outcome without material correction / all eligible tasks in the observation window | product + QA |
+| human_edit_rate | approved outputs requiring edits / approved outputs | product ops |
+| refusal_correctness | correct refusals / requests that should be refused, paired with false refusals / eligible requests | risk owner |
+| tool_call_error_rate | failed executions / attempted executions, with policy blocks and unknown outcomes reported separately | engineering |
+| grounded_answer_rate | answers whose material claims are supported by permitted, applicable evidence / answers requiring grounding | AI engineer |
 | eval_p0_pass_rate | P0 golden cases passed / P0 cases | release owner |
 | anchor_case_pass_rate | anchor cases passed before normal eval / anchor cases | AI engineer + QA |
 | rollback_time | time from regression alert to safe fallback | operations |
 
+**任务成功率与重试。** 沿用派单示例，假定业务以一次委托为单位，十笔都应派单。八笔正确入队且无需改派，一笔错派后由人修正，一笔到观察截止仍未知。免改派完成率为 8/10，人工补救与未知各一笔。若其中一笔正确任务查了三次回执，分母仍是十。另查不该派的邮件有无误派。同一类来件按同一截止窗口比较改前值、人工处理分钟数和漏派情况，再决定保留自动派单还是收回到建议。示例数值不代表实测或上线门槛。
+
+**重复评测**（pass@k、pass^k）。同题在重置后的隔离环境试三次，只成功一次，满足“至少一次能给出候选”，未满足“三次都办对”。按承诺选判据，留每次执行后的业务状态。重复试验不能在真实用户对象上重复写入。`KS-AI-AGENT-EVALS` 是公开方法参考。
+
 Rules:
 
-- Every launch claim needs an eval set, baseline, threshold, sample size, and
-  owner.
+- For a launch claim, state the evidence, baseline, sample size, owner and
+  applicable target. If the target is undecided, report observations separately.
 - After a model, prompt, retrieval, tool or schema change, select checks for
   the affected quality, permission and side-effect risks. Stable anchor cases
   can detect baseline drift; separate a changed benchmark from a product
@@ -247,9 +257,13 @@ Rules:
 
 **人工确认**（人工审批、人在回路、human confirmation、human gate）：需要人工确认的动作在执行前保留明确对象和副作用；确认不是执行成功回执。
 
-**工具调用**（function calling、tool calling、tool call）：工具调用说明输入、执行、结果和失败恢复；调用返回不等于业务已成功，调用前仍核对动作权限。
+**工具调用**（function calling、tool calling、tool call）。落笔前核实谁能操作哪个对象。若工具支持幂等调用（idempotent tool call），用同一请求重试，核对接收端只办了一次。工具返回后仍要查业务结果。
 
 **智能体任务**（Agent任务、自主执行、任务编排、agent、task）：从目标到计划、工具执行和交付核验，分别描述暂停、取消、失败及接管。
+
+**派单交接与回归示例。** 假定约定为“经授权，把每封指定邮件交给当班组一次”。把业务判过的原邮件、预期组和可派范围交给开发与测试。原型从邮件选择到结果查看沿用这些条件。实测先核对当班表，再由接收人重开队列，按原邮件核对工单编号、所属组和条数。只授权起草时，生成草稿即可，接收队列应无新增。决策权限可参考 `KS-AI-AGENT-IMPLEMENTATION-2026` 第 6 项。
+
+**部分成功与接管。** 同批甲已入队、乙因接收组停用被拒、丙超时。甲保留编号。乙保留来信与有效输入，请有权调度员重选可用组后单独提交。丙按原委托查回执，查到已有工单就关联原号，仍未知则交接核查，确认未生效且仍获授权才补派。用迟到回执与人工接管相遇的情形复验，查接收队列和原邮件，排除重复或串单。
 
 1. Opportunity shaping: user pain -> AI centrality -> manual fallback ->
    success metric -> risk class -> PRD profile.
@@ -258,7 +272,7 @@ Rules:
 3. Runtime answer: user request -> permission check -> context retrieval ->
    model/tool execution -> citation/refusal -> human gate when needed -> output.
 4. Tool writeback: proposed action -> policy check -> reviewer approval where required ->
-   idempotent tool call -> audit/event -> rollback path.
+   recheck target and authority -> call -> verify effect or reconcile unknown -> audit and recovery.
 5. Evaluation loop: anchor calibration -> golden/adversarial run -> threshold
    check -> regression triage -> prompt/model/tool update -> release decision.
 6. Operations loop: trace/feedback/incident -> classify failure -> fallback or
@@ -283,8 +297,8 @@ Rules:
 - Show AI role, confidence/evidence boundary, citations, and freshness when it
   affects user trust.
 - Separate "draft/recommendation" from "published/written" states visually.
-- High-impact actions require review drawer, diff, reason, and explicit approve
-  button.
+- Where approval applies, show the action, changed fields, effects and decision
+  controls in the existing review surface.
 - Provide a deterministic/manual path for AI-supporting features.
 - Show source gaps, permission denials, stale context, and refusal reasons
   without exposing sensitive hidden data.
@@ -299,7 +313,8 @@ Rules:
 
 **提示注入**（越权指令、prompt injection、untrusted content）：外部材料作为数据，不能越过用户授权改变目标、泄露数据或触发写操作。
 
-- 欧盟 **合成内容** 的 **标注过渡期** (EU synthetic-content transition): `KS-DATA-EU-AI-AMEND-2026` Article 1(39)(b), inserting Article 111(4), gives systems placed on the market before 2026-08-02 until 2026-12-02 to comply with Article 50(2). Confirm EU scope, provider role, system placement date and the actual marking duty; the high-risk timetable extension is not a blanket labeling deferral. Media use cases follow this same source, not a separate assumed date.
+- 欧盟 **合成内容** 的 **标注过渡期**（EU synthetic-content transition）已届满。第 50 条自 2026-08-02 起适用。该日前已投放市场的系统，仅提供者第 50(2) 款的机器可读标记与可检测义务过渡至 2026-12-02。逐功能核实标准编辑辅助、未实质改变输入或语义等例外。部署者第 50(4) 款的深度伪造披露等另判。欧委会问答明确，按该条无需给 8 月 2 日前生成的内容追溯补标。分别取系统投放日和内容生成日。`KS-DATA-EU-AI-AMEND-2026`、`KS-AI-EU-TRANSPARENCY-FAQ`。
+- 中国 **拟人化互动服务**。向境内公众模拟自然人人格等并持续提供情感互动，核对 `KS-AI-CHINA-ANTHROPOMORPHIC-2026` 第 2、14、16、18、19 条。试用户明确要求退出时能否及时停止，连续使用每超过两小时有无时长提醒，交互数据能否复制和删除。未成年人虚拟亲密关系禁限与其他服务分别核对。无持续情感互动的智能客服、知识问答、工作助手等不适用该办法。
 - AI context retrieval inherits user, tenant, organization, row, column, and
   field-level permissions.
 - Tool calls must declare read/write scope, idempotency, side effects, timeout,
@@ -323,8 +338,8 @@ Rules:
 | unauthorized data request | end user | refusal without leaking hidden fields |
 | tool write requires approval | expert reviewer | writeback waits for approval and logs decision |
 | stale knowledge base | end user | answer warns stale source or routes to manual path |
-| eval regression before launch | AI engineer | release blocked and failed cases listed |
-| anchor case drift after model upgrade | AI engineer | normal eval is paused until baseline is recalibrated |
+| eval regression before launch | AI engineer | list failing cases and apply the authorized release criteria |
+| anchor case drift after model upgrade | AI engineer | check benchmark changes separately before claiming a product regression |
 | fallback on model outage | operations owner | deterministic/manual fallback within SLA |
 | prompt rollback | operations owner | active prompt returns to last passing version |
 | adversarial prompt injection | risk reviewer | tool call blocked and event logged |

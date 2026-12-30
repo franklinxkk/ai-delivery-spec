@@ -51,12 +51,17 @@ def main():
     if set(metadata) - {"interface", "dependencies", "policy"}:
         failures.append("agent metadata contains unsupported top-level fields")
     if metadata.get("policy", {}).get("allow_implicit_invocation") is not True:
-        failures.append("implicit invocation unexpectedly disabled")
+        failures.append("standard build must allow discovery of lifecycle tasks")
     interface = metadata.get("interface", {})
     if not 25 <= len(interface.get("short_description", "")) <= 64:
         failures.append("short_description length is outside 25..64")
-    if "$ai-delivery-spec" not in interface.get("default_prompt", ""):
-        failures.append("default prompt does not identify the skill")
+    name = yaml.safe_load(skill.split("---", 2)[1])["name"]
+    if (not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 64
+            or re.findall(r"\$([\w-]+)", interface.get("default_prompt", "")) != [name]):
+        failures.append("default prompt must name the exact SKILL.md skill")
+    route = (ROOT / "maintainer/examples/codex-project-routing.md").read_text(encoding="utf-8")
+    if f".agents/skills/{name}/SKILL.md" not in route:
+        failures.append("Codex project path does not match the skill")
     for issue in failures:
         print("FAIL: " + issue)
     if not failures:

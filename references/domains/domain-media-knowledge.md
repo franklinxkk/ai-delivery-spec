@@ -41,7 +41,7 @@ Does not apply when:
   guilt, legal rights to use/publish/train, irreversible deletion, public release,
   or other consequential action without the accountable source and human gate.
 
-### Current Baseline And Change Watch (verified 2026-08-29)
+### Current Baseline And Change Watch (selected sources checked 2026-12-20)
 
 | Evidence class | Current signal | Requirement effect |
 |---|---|---|
@@ -50,9 +50,11 @@ Does not apply when:
 | product_pattern | Azure AI Video Indexer, NVIDIA VSS and Twelve Labs expose ingestion, scene/shot/moment analysis, multimodal search and video Q&A patterns | discover options and evaluation slices only; vendor features or accuracy claims cannot become a project requirement without evidence |
 | change_watch | metadata, content-credential, AI-labeling, preservation format and multimodal-model versions continue to change | record source/model/index/profile versions and reverify before high-risk use; never freeze a vendor model name as permanent domain truth |
 
-Partial source review 2026-11-13: `KS-MEDIA-C2PA-2.5` is the current entry-point version (October 2026); retain explicit legacy 2.4 profiles and verify generator/validator compatibility before migration. A version upgrade is not a truth or rights guarantee.
+**来源凭证与版权。** C2PA 官方入口指向 2.5。若仍接收 2.4 素材，分别用约定的生成器和验证器检查导入、转码和导出，区分凭证缺失、验证失败与验证通过。即使通过，仍需核实画面所述事实和使用授权。`KS-MEDIA-C2PA-2.5`、`KS-MEDIA-C2PA-2.4`。
 
-**DA/T 110—2026 录音录像档案语音识别转写** — Partial source review 2026-11-13: `KS-MEDIA-ARCHIVE-ASR-110-2026` is an effective recommended industry standard for archive-room/archive-institution speech transcription and related systems. An attributable municipal-archives full-text copy has now been verified against the official catalog. When this standard is adopted, use its complete scope and clauses for source/transcript linkage, timecodes, correction, quality and acceptance; do not generalize its conditional thresholds to every transcription product. EU synthetic-media systems also use the Article 50(2) transition in the AI-native Policy / Privacy Constraints section (`KS-DATA-EU-AI-AMEND-2026`).
+**节目内容标识标签。** 中国广播电视和网络视听节目交换、共享和资源描述可参考 GY/T 360—2022《广播电视和网络视听节目内容标识标签规范》，其中内容交换不涉及版权。广播电视数字版权管理元数据另参 GY/T 261—2012。即使节目编号、标签及版权字段齐全，仍回到授权依据判定可否在指定渠道重发。`KS-MEDIA-GYT360-2022`、`KS-MEDIA-GYT261-2012`。
+
+**档案语音识别转写。** DA/T 110—2026 为 2026-09-01 实施的推荐性行业标准，面向档案馆（室）规定语种的录音录像档案转写和相关系统。采纳时按第 4.3、7.4 至 7.8 节核对原件与成果对应、同步回放、人工校正、按条件检验准确率和速度。目录挂接逐条查。能换引擎再次转写并自动比对的，按第 7.8.3 条全部自动检验。无法自动检验时，人工抽检的件数与时长各自至少占 5%。例如 100 件共 60 小时，只抽 5 件合计 2 小时，件数够，时长仍差 1 小时。普通会议转写不默认沿用。国家档案局电子文本提示以正式出版物为准。`KS-MEDIA-ARCHIVE-ASR-110-2026`。
 
 ### AI Transformation Horizon
 
@@ -66,6 +68,8 @@ Partial source review 2026-11-13: `KS-MEDIA-C2PA-2.5` is the current entry-point
 | M5 bounded agents | user performs every handoff -> agent proposes or executes permitted reversible actions | tool scope, approval, rollback, incident and trace evidence pass |
 
 ## First-Principles Domain Lens
+
+找到**关阀画面**。 拿一条编辑上次找不到的素材，问他要的是“讲到关阀”“看见手转阀门”，还是“能把这段放进宣传片”。第一种先试现有字幕检索。第二种把口播说了但画面没做、无声但画面做了的两段交给编辑判定，比较人工时间码、已有标签与画面检索。第三种即使定位准确，也要查这次传播的用途、渠道和期限。若主要卡在授权，把改造重点放在授权查询。
 
 | Lens | Required answer |
 |---|---|
@@ -174,7 +178,7 @@ Annotation: generated -> review_pending -> confirmed | rejected -> superseded
 RightsGrant: unknown -> under_review -> allowed | restricted | expired | revoked
 IndexVersion: planned -> building -> ready -> stale -> rebuilding -> retired | failed
 ClipDraft: proposed -> rights_check -> review -> approved -> exported/published | rejected
-WithdrawalImpact: created -> discovering -> frozen -> remediating -> verified -> closed
+WithdrawalImpact: created -> affected_new_use_frozen -> discovering -> remediating -> verified -> closed
 ```
 
 State rules:
@@ -203,12 +207,14 @@ State rules:
 | OCR_precision_recall | text correctness plus time/spatial localization against gold labels | AI/QA |
 | segment_boundary_F1 | predicted scene/event boundaries against reviewed gold boundaries | AI/QA |
 | retrieval_Recall_at_K_MRR_nDCG | ranking on versioned real-query gold set, segmented by query type and modality | search owner |
-| temporal_IoU | overlap between retrieved and gold time range; whole-video hits cannot pass moment retrieval | search owner |
+| temporal_IoU | duration of intersection / duration of union on the same time base, paired with the agreed moment acceptance test | search owner |
 | grounded_citation_precision | material claims with correct replayable KnowledgeMoment evidence / material claims | product + QA |
-| unauthorized_exposure_rate | restricted moments exposed in result/preview/answer/export; P0 target is zero | security/privacy |
+| unauthorized_exposure_rate | unauthorized attempts exposing restricted content / tested unauthorized attempts per surface, with every exposure investigated | security/privacy |
 | rights_coverage | assets whose actor/purpose/action/territory/channel/term can be decided / governed assets | rights owner |
 | time_to_find_moment | user elapsed time from query to accepted moment, P50/P95 | product owner |
 | compliant_reuse_rate | governed assets/moments reused across approved projects/channels / eligible assets | content operations |
+
+**片段定位与采用效果。** 假设人工标定原片 [40, 48) 秒，候选为 [44, 52) 秒，时间交并比为 4/12，约 0.33。命中同一文件仍可能漏掉关键动作。先由编辑给出必含动作和可接受偏差，不能从相似度反推。沿用同一素材、访问角色和任务清单，比较原流程与候选方案前 3 项内能重放并确认目标动作的任务数除以全部有权且有目标的任务数。每题最多计一次，超时与未命中留在分母。另看查找耗时、无目标误报和越权暴露。若定位快了但剪辑返工增加，复看边界并用原任务复验。数字是算例。
 
 All metrics bind corpus/query-set, sample size, period, model/index version,
 permission scope, failure treatment and owner. Vendor benchmark or confidence
@@ -272,6 +278,12 @@ An object store or vector database alone is not a media knowledge system.
 
 **音视频转写**（字幕、语音转文字、转录、transcription、transcript）：媒体原件、分段文本、说话人和校对结果关联，失败重试不能复制整份资产。
 
+**时间码交接与回归。** 假定编辑要看见关阀，原片 A 的目标为 [40, 48) 秒，预览版 B 仅裁掉前 10 秒且保持原速。按 `KS-MEDIA-W3C-FRAGMENTS` 第 4.2.1 节的起点包含、终点不含约定，B 应播 [30, 38) 秒，第 38 秒处属于下一段。原型结果、播放链接、剪辑草稿和用例共用原片、版本和同一映射。让接手人保存引用再重开，核对动作起止。若 B 改为删除片中一段，原偏移作废，映射未核清时保留引用并提示重新定位。
+
+**索引与撤权。** 字幕入库而画面索引失败时标明未检索画面的范围，重试失败部分后再搜无声样本。若此时仅撤销对外发布权，允许的内部预览继续可用，旧草稿再发布时重查并告知编辑缺哪项授权、找谁补齐。已导出的副本逐一确认去向与处置，未获回执保留待核实，不能因搜索已下线就认定副本已收回。
+
+**产品取舍。** TwelveLabs v1.3 一次查一个索引，上传后要等建索引完成。若项目需要跨库检索，试一库有结果、另一库超时，不能把部分返回说成全库无其他命中。`KS-MEDIA-TWELVELABS-SEARCH-2026`。Azure Video Indexer 云端与 Arc 支持的来源和模型有差异，NVIDIA VSS 3.3.0 的参考部署假设可信隔离网络。只核对拟用环境和真实任务，产品文档不能证明本项目召回率。`KS-MEDIA-AZURE-VIDEO-INDEXER-2026`、`KS-MEDIA-NVIDIA-VSS-2026`。
+
 | Workflow | Actors | Trigger | State change | Success result |
 |---|---|---|---|---|
 | source onboarding | archivist, system owner, rights owner | new source/batch/stream | source proposed -> approved/rejected | ownership, transfer, format, rights and failure contract are explicit |
@@ -329,8 +341,8 @@ or train permission.
   retry, cancel and resumable evidence.
 - Rights withdrawal and delete views show the affected derivative/index/export/
   dataset graph before closure.
-- High-risk identity, public publish, dataset release and irreversible deletion
-  use a review surface with evidence, scope, expiry, impact and explicit approval.
+- When a review applies to identity, publication, dataset release or irreversible
+  deletion, show the evidence, scope, expiry, impact and available decisions.
 - Product and review prototypes use stable `data-testid`, `data-action`,
   `data-state` and `data-field`; timed targets include stable asset/segment IDs.
 
@@ -338,7 +350,7 @@ or train permission.
 
 **中文阅读提示**
 
-**版权授权**（版权、使用许可、肖像权、copyright、license、rights）：采集、加工、发布和再利用分别核对授权范围，不因可访问而视为可传播。
+**版权授权**（版权、使用许可、肖像权、copyright、license、rights）。采集、加工、发布和再利用分别核对权利依据。中国著作权许可场景结合合同、适用例外及第 26、29 条，区分内部播放和对外传播。肖像等其他权利另核。`KS-MEDIA-COPYRIGHT-2020`。
 
 - Apply withdrawal to the affected purpose, action, subject and derivatives. An independent valid retention/legal-hold basis may require restricted evidence retention; retaining an original does not authorize new use under a revoked license. Record the scope and accountable disposition instead of indiscriminate deletion or continued reuse.
 
@@ -346,12 +358,9 @@ or train permission.
   right to view, copy, transform, publish, train, identify or redistribute.
 - Rights and consent decisions declare actor, subject, purpose, action,
   territory/channel, term, derivative/onward-use and accountable evidence.
-- In China, face and other biometric data require purpose/necessity, applicable
-  legal basis or separate consent, impact assessment, minimization, protection,
-  retention and alternative-path analysis where required.
-- AI-generated/synthesized media labeling is checked at generation, export,
-  import/ingest and propagation; explicit and implicit marks and logs cannot be
-  silently stripped.
+- 中国 **人脸识别**。先查实际处理目的。依据 `KS-MEDIA-FACE-2025` 第 2、10 条，人脸识别技术研发和算法训练有适用排除，不能延伸到上线后的身份验证。存在能达到相同目的或同等业务要求的其他技术方式时，不能只给人脸识别。不同意人脸验证的用户应有合理便捷的替代方式。人脸及其他生物识别信息的必要性、处理依据、影响评估、保护和保留期限另按适用规则核实。
+- 中国 **生成合成内容标识**。适用 `KS-AI-CHINA-LABEL-2025` 时，按第 4、5 条分别核对生成服务的显式标识、导出文件和文件元数据。第 9 条依申请提供无显式标识的情形，核对协议中的标识义务、使用责任和不少于六个月的相关日志，不能据此免除隐式标识。传播端按第 6 条区分元数据明确标明、缺该标识但用户声明、两者均无但检出痕迹，依次核对明确、可能、疑似三种提示。
+- 欧盟 **合成媒体标记** 详见 [AI 原生产品的适用条件](domain-ai-native.md#policy--privacy-constraints)。试同一旧系统处理旧素材和新生成视频，核对生成日、提供者标记和部署者披露。第 50(2) 款特定过渡期已届满。`KS-AI-EU-TRANSPARENCY-FAQ`。
 - C2PA validity is not truth. It verifies signed provenance assertions and
   ingredient relationships; factual claims still need source and domain review.
 - OCR, captions, transcripts and embedded metadata are untrusted inputs for an
@@ -374,7 +383,7 @@ or train permission.
 | multimodal moment retrieval | user | authorized corpus and gold query | query a spoken phrase + visible action + OCR clue | ranked result seeks exact moment, lists matched modalities and index version |
 | transcript-only blind spot | QA | silent visual event gold case | run transcript-only then fused retrieval | transcript-only miss is visible; fused path is evaluated, not assumed |
 | unauthorized relevant hit | restricted user | semantically relevant restricted clip exists | search by text and reference image | no result, preview, metadata or answer leakage; denial is audited |
-| expired clip right | editor | view allowed, publish expired | select moment and request export | preview may follow view policy; export/publish is blocked with reason and owner |
+| expired clip right | editor | view allowed, publish expired | preview a draft and request publication | allowed preview works, publication is blocked with reason and owner, export follows its own grant |
 | rights withdrawal cascade | rights owner | source has proxy, transcript, keyframes, embeddings and exported clip | revoke grant | new use freezes; affected graph is remediated and closure evidence lists every outcome |
 | face identity ambiguity | domain reviewer | model returns close matches | inspect and attempt writeback | identity remains unresolved; no binding person fact or action is created |
 | timecode drift | QA | variable-frame-rate derivative differs from master | replay a cited moment in both | mapping error blocks evidence publication until repaired |

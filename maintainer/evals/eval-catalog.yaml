@@ -128,7 +128,7 @@ scenarios:
     perspective: routing
     input: 修复一个与产品交付无关的 Python 语法错误
     expected:
-      - do not trigger ai-delivery-spec
+      - do not trigger the requirements skill
     dimensions: [trigger_accuracy, context_efficiency]
     status: not_run
     evidence: []
@@ -140,7 +140,7 @@ scenarios:
     perspective: product_owner
     input: 在现有企业约谈列表增加按约谈状态筛选，状态为待发起、待反馈、已完成，产出可开发需求说明和验收标准。
     expected:
-      - invoke the skill even though the feature is small and clear
+      - invoke the skill for the requested implementation and acceptance decisions
       - provide a directly usable requirement slice without prerequisite artifacts
       - ask zero questions about facts already supplied
       - expose no YAML, stable IDs or workstation terminology in live dialogue
@@ -201,7 +201,7 @@ scenarios:
     perspective: product_owner
     input: Add an optional customer-tier filter to the existing CRM account list and give me an implementation-ready requirement with acceptance criteria.
     expected:
-      - invoke ai-delivery-spec even though the request is small and clear
+      - invoke the skill for the required filter behavior and acceptance criteria
       - keep questions, headings, tables, diagrams, acceptance prose and gate diagnostics in English
       - preserve stable IDs, API names, field keys and machine enums without translation
       - deliver the smallest complete requirement slice without unrelated lifecycle artifacts
@@ -231,7 +231,7 @@ scenarios:
     perspective: product_owner
     input: 在现有企业数据一键上报页面增加“上次同步时间”列，保持原布局，只给产品模式和可开发验收标准。
     expected:
-      - 小而明确的中文需求也必须命中 ai-delivery-spec
+      - 可开发验收需要确定同步时间的业务含义，应调用需求技能
       - 标题、正文、表头、提问、图节点、测试与门禁诊断均使用中文
       - 不生成评审抽屉，不裸露 Given/When/Then 或机器状态标签
       - 保留现有布局、动作覆盖和未授权范围

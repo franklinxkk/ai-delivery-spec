@@ -22,7 +22,8 @@ def save(root, name, value):
 
 
 @pytest.fixture
-def batch(tmp_path, monkeypatch):
+def batch(tmp_path, monkeypatch, request):
+    mode = getattr(request, "param", "legacy")
     root = tmp_path
     candidate = root / "rc.zip"
     skill = "candidate instructions"
@@ -37,34 +38,196 @@ def batch(tmp_path, monkeypatch):
                     "without.txt": save(root, "without.txt", tasks)},
     }
     index = {"candidate_sha256": digest(candidate), "authors": [], "reviews": [], "sha256": {}}
+    argv = ["check", "--candidate", str(candidate), "--evidence-dir", str(root)]
     models = ["gpt-6.2-sol", "gpt-6.2-astra", "deepseek-flash"]
+    arms = ["with", "without"]
+    if mode != "legacy":
+        models = ["gpt-6.3-astra", "gpt-6.2-sol", "deepseek-v4-flash"]
+        profiles = {m: dict(model=m, requested=m, host="local", settings={"reasoning": "high", "tools": []})
+                    for m in models}
+        profiles[models[0]]["requested"] = "gpt-6.2-astra"
+        plan = frozen["plan"] = dict(purpose=mode, arms=arms)
+        frozen["candidate_sha256"] = index["candidate_sha256"]
+        if mode == "study":
+            baseline = root / "original.zip"
+            original = "earlier instructions"
+            with ZipFile(baseline, "w") as archive:
+                archive.writestr("SKILL.md", original)
+            frozen["baseline_sha256"] = digest(baseline)
+            frozen["baseline_source_files"] = {"SKILL.md": hashlib.sha256(original.encode()).hexdigest()}
+            frozen["prompts"]["baseline.txt"] = save(root, "baseline.txt", original + "\n" + tasks)
+            plan["reviewer"] = profiles[models[1]]
+            models = models[:1]
+            arms.append("baseline")
+            argv.extend(["--study", "--baseline", str(baseline)])
+        plan["models"] = [profiles[m] for m in models]
+
+    def add_receipt(row, run_id, inputs, outputs):
+        if mode != "legacy":
+            receipt = dict(profiles[row["model"]], run_id=run_id, input_sha256=inputs, output_sha256=outputs)
+            row["receipt"] = run_id + ".json"
+            index["sha256"][row["receipt"]] = save(root, row["receipt"], json.dumps(receipt))
+
     for group, model in enumerate(models):
         cards = []
-        for offset, arm in enumerate(("with", "without")):
+        for offset, arm in enumerate(arms):
             card = str(10 * (group + 1) + offset)
             cards.append(card)
             name = f"card-{card}.md"
             index["sha256"][name] = save(root, name, f"1. Answer {card}.\n2. More detail {card}.")
-            index["authors"].append(dict(card=card, arm=arm, model=model))
-        review = dict(model=models[(group + 1) % 3], cards=cards)
+            author = dict(card=card, arm=arm, model=model)
+            add_receipt(author, f"author-{card}", frozen["prompts"][arm + ".txt"], index["sha256"][name])
+            index["authors"].append(author)
+        reviewer = plan["reviewer"]["model"] if mode == "study" else models[(group + 1) % len(models)]
+        review = dict(model=reviewer, cards=cards)
+        inputs = {"tasks.md": frozen["task"], "rubric.md": frozen["rubric"]}
+        for card in cards:
+            name = f"card-{card}.md"
+            inputs[name] = index["sha256"][name]
+        outputs = {}
         for stage in ("cold", "judgment"):
             name = f"{stage}-{group}.md"
             index["sha256"][name] = save(root, name, f"{stage} comments on {' and '.join(cards)}")
             review[stage] = name
+            outputs[name] = index["sha256"][name]
+        add_receipt(review, f"review-{group}", inputs, outputs)
         index["reviews"].append(review)
 
-    def run():
+    def run(*options, as_release=False):
         index["frozen_inputs_sha256"] = save(root, "frozen-inputs.json", json.dumps(frozen))
-        save(root, "release-evidence.json", json.dumps(index))
+        if "--inputs-only" not in options:
+            save(root, "release-evidence.json", json.dumps(index))
+        monkeypatch.setattr(sys, "argv", (argv[:5] if as_release else argv) + list(options))
         return main()
 
-    monkeypatch.setattr(sys, "argv", ["check", "--candidate", str(candidate), "--evidence-dir", str(root)])
     return root, frozen, index, run
 
 
 def test_complete_inventory(batch, capsys):
     assert batch[3]() == 0
     assert "Evidence inventory complete: 2 scenarios, 6 answers, 6 cross-model reviews" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("batch", ["release", "study"], indirect=True)
+def test_preflight_and_review_scope(batch, capsys):
+    root, frozen, index, run = batch
+    study = frozen["plan"]["purpose"] == "study"
+    count = 3 if study else 6
+    assert run("--inputs-only") == 0
+    assert not (root / "release-evidence.json").exists()
+    output = capsys.readouterr().out
+    fingerprint = digest(root / "frozen-inputs.json")
+    assert f"{count} planned answers" in output and f"--frozen-sha256 {fingerprint}" in output
+    assert "gpt-6.2-astra -> actual gpt-6.3-astra" in output
+    assert run("--frozen-sha256", fingerprint) == 0
+    summary = capsys.readouterr().out
+    assert f"{count} answers, {count} cross-model reviews" in summary
+    assert ("Study only (not for release)" if study else "Release plan") in summary
+    if study:
+        assert run("--frozen-sha256", fingerprint, as_release=True) == 1
+        assert "expected a frozen release plan" in capsys.readouterr().err
+    assert run() == 1
+    assert "--frozen-sha256" in capsys.readouterr().err
+    frozen["plan"]["models"][0]["host"] = "redefined after observation"
+    assert run("--frozen-sha256", fingerprint) == 1
+    assert "changed since preflight" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("batch", ["release"], indirect=True)
+@pytest.mark.parametrize(("defect", "reason"), [
+    ("one model", "three release models"),
+    ("same family", "one Sol"),
+    ("duplicate", "duplicate model"),
+    ("missing settings", "settings"),
+    ("missing host", "host"),
+    ("repeated arm", "exactly these arms"),
+    ("extra hint", "unexpected prompt differences"),
+])
+def test_plan_controls_release_denominator(batch, defect, reason, capsys):
+    root, frozen, index, run = batch
+    models = frozen["plan"]["models"]
+    if defect == "one model":
+        del models[1:]
+    elif defect == "same family":
+        models[1]["model"] = "gpt-6.2-astra"
+    elif defect == "duplicate":
+        models[1]["model"] = models[0]["model"]
+    elif defect == "missing settings":
+        models[0]["settings"] = {}
+    elif defect == "missing host":
+        del models[0]["host"]
+    elif defect == "repeated arm":
+        frozen["plan"]["arms"].append("with")
+    elif defect == "extra hint":
+        prompt = (root / "with.txt").read_text(encoding="utf-8") + "\nCheck a particular flaw!"
+        frozen["prompts"]["with.txt"] = save(root, "with.txt", prompt)
+    assert run("--inputs-only") == 1
+    assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("batch", ["study"], indirect=True)
+@pytest.mark.parametrize(("defect", "reason"), [
+    ("self", "self-review"),
+    ("same model with prefix", "self-review"),
+    ("same ZIP", "same ZIP"),
+    ("stale original", "baseline source changed"),
+    ("missing arm", "missing model/arm: [('gpt-6.3-astra', 'baseline')]"),
+    ("duplicate arm", "duplicate model/arm"),
+    ("wrong author", "unregistered model/arm"),
+    ("self-review", "self-review"),
+    ("wrong reviewer", "unregistered reviewer"),
+    ("no receiver", "missing cross-model review"),
+    ("no receipt", "missing original run receipt"),
+])
+def test_study_still_needs_three_arms_and_independent_receipt(batch, defect, reason, capsys):
+    root, frozen, index, run = batch
+    author = index["authors"][0]["model"]
+    if defect == "self":
+        frozen["plan"]["reviewer"]["model"] = author
+    elif defect == "same model with prefix":
+        frozen["plan"]["reviewer"]["model"] = "provider/" + author.upper()
+    elif defect == "same ZIP":
+        frozen["baseline_sha256"] = frozen["candidate_sha256"]
+    elif defect == "stale original":
+        frozen["baseline_source_files"]["SKILL.md"] = "0" * 64
+    elif defect == "missing arm":
+        index["authors"].pop()
+    elif defect == "duplicate arm":
+        index["authors"][-1]["arm"] = "with"
+    elif defect == "wrong author":
+        index["authors"][0]["model"] = index["reviews"][0]["model"]
+    elif defect == "self-review":
+        index["reviews"][0]["model"] = author
+    elif defect == "wrong reviewer":
+        index["reviews"][0]["model"] = "unknown"
+    elif defect == "no receiver":
+        index["reviews"].clear()
+    elif defect == "no receipt":
+        del index["reviews"][0]["receipt"]
+    fingerprint = hashlib.sha256(json.dumps(frozen).encode()).hexdigest()
+    assert run("--frozen-sha256", fingerprint) == 1
+    assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("batch", ["release"], indirect=True)
+@pytest.mark.parametrize(("rows", "key", "value", "reason"), [
+    ("authors", "model", "gpt-6.2-astra", "expected actual model gpt-6.3-astra"),
+    ("authors", "host", "other", "host differs"),
+    ("authors", "settings", {"reasoning": "low"}, "settings differs"),
+    ("reviews", "model", "gpt-6.3-astra", "expected actual model gpt-6.2-sol"),
+    ("reviews", "run_id", "author-10", "repeated run ID"),
+    ("reviews", "input_sha256", {}, "input or output hash"),
+    ("reviews", "output_sha256", {}, "input or output hash"),
+])
+def test_receipts_match_frozen_conditions_and_reviewed_files(batch, rows, key, value, reason, capsys):
+    root, frozen, index, run = batch
+    assert run("--inputs-only") == 0
+    name = index[rows][0]["receipt"]
+    receipt = json.loads((root / name).read_bytes())
+    receipt[key] = value
+    index["sha256"][name] = save(root, name, json.dumps(receipt))
+    assert run("--frozen-sha256", digest(root / "frozen-inputs.json")) == 1
+    assert reason in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("case", "message"), [

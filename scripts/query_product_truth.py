@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import sys
-from cli_support import dependency_message, output_conflicts, run_cli
+from cli_support import QUERY_TRUTH_HELP, dependency_message, output_conflicts, run_cli
+
+# Match the public CLI for redirected output without changing streams on import.
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
 try:
     import yaml
 except ModuleNotFoundError as exc:
@@ -223,7 +230,7 @@ def make_slice(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=QUERY_TRUTH_HELP)
     parser.add_argument("--truth", type=Path, required=True)
     parser.add_argument("--id", dest="ids", action="append", required=True)
     parser.add_argument("--include-reverse", action="store_true")
@@ -273,6 +280,7 @@ def main() -> int:
     count = sum(len(items) for items in document["items"].values())
     if document["closure"]["status"] == "partial":
         print(f"PARTIAL: wrote working slice with {count} items and {len(document['closure']['gaps'])} gaps to {args.output}")
+        print("Exit 0 means written only. Check closure.status and closure.gaps.")
     else:
         print(f"PASS: wrote reference-closed working slice with {count} items to {args.output}")
     return 0

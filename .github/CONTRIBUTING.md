@@ -120,4 +120,4 @@ status as required.
 - [ ] `ai_delivery_spec_cli.py check` passes.
 - [ ] README, agents metadata, version, and CHANGELOG agree when public behavior changes.
 
-By contributing, you agree that your contribution is licensed under Apache-2.0.
+By contributing, you agree that your contribution is licensed under the [MIT License](../LICENSE).

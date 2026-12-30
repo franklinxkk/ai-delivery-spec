@@ -114,7 +114,9 @@ Word文字投影未见图，不等于原件缺截图。应核对原件图片关�
 <a id="executable-example"></a>
 ### 可选：把断言接到当前产物
 
-优先沿用项目现有浏览器或处理器测试。下面的依赖零安装脚本也可以使用；它不进入默认门禁，不要求用户维护另一份用例表。
+优先沿用项目现有浏览器或处理器测试。可选脚本无需额外依赖，不进入默认门禁。
+
+**`--actual` 只运行可信且已获授权执行的适配器。** Node 先执行模块顶层代码，再校验导出内容。即使校验失败，文件也可能已写入。只核对已有读数时用 [`--review`](configuration-to-consumption.md#test-kit)，无需运行适配器。
 
 ```sh
 # 教学：仅验证脚本自带模型，不能证明你的原型
@@ -123,7 +125,7 @@ node examples/configuration-to-consumption.cjs --demo
 node examples/configuration-to-consumption.cjs --actual /absolute/path/task-check.cjs
 ```
 
-适配器导出 `subject`（当前文件或版本）、`kind`（browser或handler）和 `scenarios`。每项含 `name`、从需求独立得出的 `expected`、操作当前产物并返回实际值的 `observe()`。脚本在操作前复制预期，逐项比较实际值，并区分未能操作和结果不符；它不会替你判断预期是否有业务依据。短例：
+适配器导出 `subject`（当前文件或版本）、`kind`（browser 或 handler）和 `scenarios`。每项含 `name`、从需求独立得出的 `expected`、操作当前产物并返回实际值的 `observe()`。加载模块后，脚本校验全部用例并复制预期，再逐项调用 `observe()`，立即保存读数副本。未返回读数（undefined）单列为未观察，业务空值可明确返回 null。脚本区分未能操作和结果不符，预期是否有业务依据仍需回查需求。
 
 ```js
 module.exports = {
