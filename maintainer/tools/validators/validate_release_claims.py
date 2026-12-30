@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Version and evidence boundaries; never certify model or customer outcomes."""
 from pathlib import Path
+import json
 import re
 import sys
 import yaml
@@ -19,7 +20,14 @@ def main():
     evidence = status.get("release_evidence", {})
     if not evidence.get("scope") or not evidence.get("results"):
         failures.append("release evidence lacks scope or recorded results")
-    if version not in (ROOT / "README.md").read_text(encoding="utf-8"):
+    for name in ("requirement-intake", "spec-config"):
+        schema = json.loads((ROOT / f"schemas/{name}.schema.json").read_text(encoding="utf-8"))
+        properties = schema["properties"]
+        supported = (properties["execution"]["properties"]["expected_skill_version"] if name == "spec-config"
+                     else properties["schema_version"])
+        if version not in supported["enum"]:
+            failures.append(f"{name} schema does not accept {version}")
+    if f"expected_skill_version: {version}`" not in (ROOT / "README.md").read_text(encoding="utf-8"):
         failures.append("README does not identify the current candidate")
     coverage = yaml.safe_load((ROOT / "references/domain-coverage.yaml").read_text(encoding="utf-8"))
     for domain in coverage.get("domains", []):

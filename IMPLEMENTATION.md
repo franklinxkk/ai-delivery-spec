@@ -1,10 +1,6 @@
-# 5.5.6 · 发布实现索引
+# 实施记录
 
-当前交付版本为 **5.5.6**。功能变更见 [CHANGELOG](CHANGELOG.md)，维护和验证入口见 [维护说明](maintainer/README.md)。正式发布内容以 [v5.5.6 标签及附件](https://github.com/franklinxkk/ai-delivery-spec/releases/tag/v5.5.6)为准。
-
-以下保留各轮实施记录及当时的结论，历史候选版状态不代表当前版本状态。
-
----
+当前源码版本见 [SKILL.md](SKILL.md)，变更见 [CHANGELOG](CHANGELOG.md)，验证入口见[维护说明](maintainer/README.md)。本地候选与[正式发行](https://github.com/franklinxkk/ai-delivery-spec/releases)分开核对。以下为历史记录，版本、验证和安装结果只适用于当时的交付。
 
 # 5.5.6-cr1 · 2026-10-30
 

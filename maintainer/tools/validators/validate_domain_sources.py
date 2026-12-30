@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -48,6 +48,10 @@ TRUSTED_HOST_SUFFIXES = (
     "digitizationguidelines.gov",
     "mpeg.org",
     "nrta.gov.cn",
+    "jyj.panjin.gov.cn", "www.sic.gov.cn", "paper.jyb.cn",
+    "www.beijing.gov.cn", "app.www.gov.cn", "policy.mofcom.gov.cn",
+    "wsjk.ln.gov.cn", "wjw.fj.gov.cn", "www.szns.gov.cn",
+    "www.nhsa.gov.cn", "wjw.fujian.gov.cn", "www.sastind.gov.cn",
 )
 VENDOR_HOST_SUFFIXES = (
     "weaver.com.cn",
@@ -61,6 +65,7 @@ VENDOR_HOST_SUFFIXES = (
     "tencent.com.cn", "qwenwork.cn", "feishu.cn",
     "nvidia.com",
     "twelvelabs.io",
+    "www.anthropic.com",
 )
 OFFICIAL_GITHUB_PREFIXES = (
     "/open-dingtalk",
@@ -74,6 +79,25 @@ VENDOR_AUTHORITY_TYPES = {
     "vendor_case_library",
     "vendor_open_source",
 }
+
+
+def freshness_issue(source: dict, today: date) -> str | None:
+    key = f"{source.get('id')} [{', '.join(map(str, source.get('domains') or []))}]"
+    verified, interval = source.get("last_verified_at"), source.get("refresh_days")
+    try:
+        if isinstance(verified, str):
+            verified = date.fromisoformat(verified)
+        if type(verified) is not date or type(interval) is not int or interval <= 0:
+            raise ValueError
+        due = verified + timedelta(days=interval)
+    except (ValueError, OverflowError):
+        return f"{key} needs last_verified_at (ISO date) and refresh_days (positive integer)"
+    if verified > today:
+        return f"{key} last_verified_at {verified} is after {today}"
+    if today > due:
+        return (f"{key} source verification is stale by {(today - due).days} days "
+                f"(age {(today - verified).days} days, due {due}). Recheck the cited source and its applicability.")
+    return None
 
 
 def main() -> int:
@@ -143,13 +167,8 @@ def main() -> int:
             failures.append(f"duplicate source URL: {url}")
         seen_urls.add(url)
 
-        verified = source.get("last_verified_at")
-        if isinstance(verified, str):
-            verified = date.fromisoformat(verified)
-        if isinstance(verified, date):
-            age = (today - verified).days
-            if age > int(source.get("refresh_days", 0)):
-                failures.append(f"{source_id} source verification is stale by {age} days")
+        if issue := freshness_issue(source, today):
+            failures.append(issue)
         if "draft" in str(source.get("status", "")).lower() and "hard stop" in str(source.get("product_mapping", "")).lower():
             failures.append(f"{source_id} maps a draft source to a hard-stop rule")
 

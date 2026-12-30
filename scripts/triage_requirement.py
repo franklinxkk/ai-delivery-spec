@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 from cli_support import output_conflicts
 from requirement_contract import route, load_declarations, intake_text
-from scan_requirement_ambiguity import scan
+from scan_requirement_ambiguity import scan, without_ui_copy
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -89,6 +89,11 @@ def render_input_error(path: Path, error: TriageInputError, language: str = "aut
             f"BLOCKED TRIAGE-INPUT: 输入 {path}：{reason}。下一步：{step}{limit}")
 
 
+INTAKE_FIELDS = frozenset(json.loads(
+    (Path(__file__).resolve().parents[1] / "schemas/requirement-intake.schema.json").read_text(encoding="utf8")
+)["properties"])
+
+
 def recommend(doc: dict, output_language: str = "auto") -> dict:
     result = route(doc)
     narrative = intake_text(doc)
@@ -108,10 +113,20 @@ def recommend(doc: dict, output_language: str = "auto") -> dict:
     complaint = bool(re.search(r"(?:太烂|太差|难用|不想说|随便吧|你们看着办|\b(?:terrible|awful|useless|whatever)\b|\b(?:hard|difficult)\s+to\s+use\b)", title, re.I))
     action_cue = re.search(r"(?:新增|增加|添加|改为|改成|删除|取消|修复|显示|筛选|导出|需要|希望|请|\b(?:add|remove|change|fix|show|filter|export|need|please)\b)", title, re.I)
     no_task_complaint = complaint and not action_cue and not detail
-    if required_questions or lexical or generic_goal or no_task_complaint:
+    approval = without_ui_copy(title)
+    slow = re.search(r"(?:审批|审核)(?:流程|速度|耗时|时间)?(?:太慢|很慢|太长|太久|耗时长)", approval)
+    proposal = any(hit["kind"] == "undefined-default" and re.search(r"自动\s*(?:审批|批准)", hit["context"]) for hit in lexical)
+    assess_value = re.search(r"值不值得|是否值得|值得(?:做|改|实施)?[吗么]|有无必要|有没有必要|真正的问题|可选方案", without_ui_copy(narrative))
+    if assess_value and re.search(r"自动\s*(?:审批|批准)", approval):
+        proposal = True
+        slow = slow or re.search(r"流程(?:太慢|很慢|太长|太久|耗时长)", approval)
+    explore_approval = (slow and (proposal or assess_value or not (detail or action_cue))) or (proposal and assess_value)
+    if required_questions or lexical or generic_goal or no_task_complaint or explore_approval:
         advice = "clarify"
         reasons.extend(item["action_en"] if english else item["action"] for item in required_questions)
-        if no_task_complaint:
+        if explore_approval:
+            reasons.append("The cause and impact of the approval problem still need evidence." if english else "需先核实审批问题的成因和影响，再判断是否值得改动")
+        elif no_task_complaint:
             reasons.append("The feedback does not yet identify a concrete change." if english else "反馈尚未说明具体要改善的事情")
         elif (lexical or generic_goal) and not questions:
             reasons.append("The goal still leaves choices open; clarify only what changes scope, authority or acceptance." if english else "目标措辞尚有不明确之处；仅澄清会改变范围、授权或验收的部分")
@@ -121,25 +136,47 @@ def recommend(doc: dict, output_language: str = "auto") -> dict:
     elif doc.get("blocked_dependency"):
         advice = "defer"
         reasons.append("A dependency is declared blocked; this recommendation does not defer the requirement automatically." if english else "已声明依赖未满足；暂缓建议不自动改变需求状态")
+    # A title alone is a valid short request. Extra unrelated data does not establish one.
+    if (doc.get("artifact") not in (None, "requirement_intake")
+            or (not detail and not action_cue and any(isinstance(v, (list, dict)) and v
+                    for key, v in doc.items() if key not in INTAKE_FIELDS)
+                and not (set(doc) & (INTAKE_FIELDS - {"title", "document_language"})))):
+        advice = "clarify"
+        reasons.append("Confirm this is an intake, not supporting data." if english else "请先确认材料用途，配置或旁证不作为需求准入。")
     if not doc.get("title"):
         advice = "clarify"
         reasons.append("The task goal is missing." if english else "任务目标尚未给出")
     next_questions = list(dict.fromkeys(item["action_en"] if english else item["action"] for item in required_questions))
     if advice == "clarify":
-        default = next((hit for hit in lexical if hit["kind"] == "undefined-default"), None)
+        if explore_approval:
+            if slow:
+                question = ("In a recent slow approval, which step took the most time, and whom did the delay affect?"
+                            if english else "拿最近一笔审批看，时间主要花在哪个环节？这段等待影响了谁完成什么事？")
+            else:
+                question = ("What problem would automatic approval solve, for whom, and how often does it occur?"
+                            if english else "自动审批想解决谁在现有流程中遇到的什么问题？这种情况多久发生一次？")
+            # Replace a value question echoed verbatim, keep independent policy questions.
+            if assess_value:
+                echoes = {item["action_en"] if english else item["action"] for item in required_questions
+                          if item.get("kind") == "explicit-question" and assess_value[0] in item.get("text", "")
+                          and not re.search("超时|逾期|多少|谁能|是否允许", item["text"])}
+                next_questions = [q for q in next_questions if q not in echoes]
+            next_questions.insert(0, question)
+        defaults = [hit for hit in lexical if hit["kind"] == "undefined-default"]
+        timeout = any(re.search(r"超时|逾期|超期|超过(?:了)?(?:规定|约定|限定|指定)?(?:时间|期限|时限)", hit["context"])
+                      and re.search(r"自动\s*(?:审批|批准|通过)", hit["context"]) for hit in defaults)
         ai_write = next((hit for hit in questions if hit.get("kind") == "ai-write"), None)
         if ai_write:
             action = ai_write["action_en"] if english else ai_write["action"]
             if action not in next_questions:
                 next_questions.append(action)
-        if default and (not next_questions or ("超时" in default["context"] or "逾期" in default["context"])):
-            context = default["context"]
-            if re.search(r"超时|逾期", context) and re.search(r"审批|通过", context):
-                next_questions.append("When does the clock start and how long is the timeout? Who decides whether an unanswered request may be approved automatically?"
-                                      if english else "从什么时候开始、过多久算超时？无人处理时能否自动通过，由谁决定？")
-            else:
-                next_questions.append(f'Which condition triggers “{context}”, and what should change when it is met?'
-                                      if english else f'“{context}”在什么条件下生效，生效后具体改变什么？')
+        if timeout:
+            next_questions.append("When does the clock start and how long is the timeout? Who decides whether an unanswered request may be approved automatically?"
+                                  if english else "从什么时候开始、过多久算超时？无人处理时能否自动通过，由谁决定？")
+        elif defaults and not next_questions:
+            context = defaults[0]["context"]
+            next_questions.append(f'Which condition triggers “{context}”, and what should change when it is met?'
+                                  if english else f'“{context}”在什么条件下生效，生效后具体改变什么？')
     if advice == "clarify" and not next_questions:
         next_questions.append(
             "Who is trying to do what, and what current problem should this change solve?" if english else
@@ -163,8 +200,8 @@ def recommend(doc: dict, output_language: str = "auto") -> dict:
 def render_markdown(result: dict) -> str:
     english = str(result.get("output_language", result["document_language"])).casefold().startswith("en")
     advice = {
-        "accept": ("可以进入需求整理。改写稿中若有影响结果且尚未确认的规则，直接向当前操作者问清该项。", "Proceed to specification. If a consequential rule in a rewrite is unclear, ask the current operator about that rule."),
-        "clarify": ("先澄清会改变实现的业务选择。", "Clarify the business choices that would change implementation."),
+        "accept": ("可以按现有要求继续整理。", "Proceed with the supplied requirements."),
+        "clarify": ("先核实影响下一步判断的问题。", "Clarify what affects the next decision."),
         "reject": ("建议核对后不纳入本次范围，尚未作出拒绝决定。", "Consider excluding this after verification; no rejection decision has been made."),
         "defer": ("建议先解决依赖，暂缓不等于已批准延期。", "Consider resolving the dependency first; no deferral has been approved."),
     }[result["recommendation"]][int(english)]
@@ -190,7 +227,7 @@ def render_markdown(result: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("input", type=Path)
-    parser.add_argument("--format", choices=["markdown", "yaml", "json"], default="markdown")
+    parser.add_argument("--format", choices=["markdown", "yaml", "json"], default="markdown", help="Default Markdown. Use --format json for automation. 默认 Markdown，批量采集请指定 --format json。")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--language", choices=["auto", "zh-CN", "en-US"], default="auto",
                         help="Output language; auto follows valid task input")

@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>清单导出示例</title>
+<main data-testid="page-VIEW-LIST">
+  <h1>清单</h1><p>一共三条，每页两条。</p>
+  <ol id="rows"><li>A1</li><li>A2</li></ol>
+  <button id="export" data-action="ACT-EXPORT">导出清单</button>
+  <output id="notice" aria-live="polite"></output>
+</main>
+<script>
+const records = ['A1', 'A2', 'A3'];
+function exportList() {
+  const url = URL.createObjectURL(new Blob([records.join('\n')], {type:'text/csv'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'list.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  document.getElementById('notice').textContent = '已请求下载 ' + records.length + ' 条';
+}
+document.querySelector('#export').addEventListener('click', exportList);
+</script></html>

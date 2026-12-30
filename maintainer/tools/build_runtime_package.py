@@ -43,10 +43,10 @@ def select_files(config: dict) -> list[Path]:
     return sorted(selected, key=lambda item: item.relative_to(ROOT).as_posix())
 
 
-def file_record(path: Path) -> dict[str, object]:
+def file_record(path: Path, root: Path) -> dict[str, object]:
     data = path.read_bytes()
     return {
-        "path": path.relative_to(ROOT).as_posix(),
+        "path": path.relative_to(root).as_posix(),
         "size": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
     }
@@ -143,14 +143,35 @@ def self_check(root: Path) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, help="target zip; omitted for check-only")
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument("--auto-review", action="store_true",
+                        help="compatibility option; discovery is enabled in the standard build")
+    layout.add_argument("--legacy-name", action="store_true",
+                        help="compatibility option; ai-delivery-spec is the standard name again")
+    layout.add_argument("--handoff-name", action="store_true",
+                        help="keep the complex-prd-handoff identifier from local preview builds")
+    layout.add_argument("--codex-project", action="store_true",
+                        help="wrap the unchanged runtime in a new Codex project with a scoped AGENTS.md")
     parser.add_argument("--check", action="store_true", help="validate selection and extracted runtime")
     parser.add_argument(
         "--release", action="store_true",
         help="enforce clean-source release provenance and run extracted-package checks",
     )
     args = parser.parse_args()
-    if args.release:
+    if args.release or args.codex_project or args.legacy_name or args.auto_review or args.handoff_name:
         args.check = True
+    route = ROOT / "maintainer/examples/codex-project-routing.md"
+    if args.codex_project or args.handoff_name:
+        if args.codex_project and not route.is_file():
+            parser.error("missing or invalid Codex project route")
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        name = yaml.safe_load(skill.split("---", 2)[1])["name"]
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 64:
+            parser.error("invalid skill name")
+    if args.codex_project:
+        if (route.is_symlink() or not route.resolve().is_relative_to(ROOT.resolve())
+                or f".agents/skills/{name}/SKILL.md" not in route.read_text(encoding="utf-8")):
+            parser.error("missing or invalid Codex project route")
     config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
     files = select_files(config)
     failures: list[str] = []
@@ -180,7 +201,7 @@ def main() -> int:
         "schema_version": "5.3.0", "skill_version": version,
         "source_commit": source_commit,
         "source_worktree_dirty": source_worktree_dirty,
-        "files": [file_record(path) for path in files],
+        "files": [],
     }
     temp = (ROOT / "build" / f"runtime-package-{os.getpid()}").resolve()
     if temp.parent != (ROOT / "build").resolve():
@@ -191,7 +212,16 @@ def main() -> int:
         for source in files:
             target = temp / source.relative_to(ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(source.read_bytes())
+            data = source.read_bytes()
+            # Change the invoked name without changing install paths, filenames or URLs.
+            relative = source.relative_to(ROOT).as_posix()
+            if args.handoff_name:
+                if relative == "SKILL.md":
+                    data = data.replace(b"name: " + name.encode(), b"name: complex-prd-handoff", 1)
+                elif relative in {"README.md", "agents/openai.yaml"}:
+                    data = data.replace(b"$" + name.encode(), b"$complex-prd-handoff")
+            target.write_bytes(data)
+            manifest["files"].append(file_record(target, temp))
         (temp / "runtime-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         # Always check shipped links, even when callers skip executable smoke tests.
         failures.extend(runtime_link_failures(temp))
@@ -201,12 +231,17 @@ def main() -> int:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(args.output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 members = [source.relative_to(ROOT).as_posix() for source in files]
-                for relative in [*members, "runtime-manifest.json"]:
+                prefix = "ai-delivery-spec-project/" if args.codex_project else ""
+                folder = prefix + f".agents/skills/{name}/" if prefix else ""
+                entries = [(folder + name, temp / name) for name in [*members, "runtime-manifest.json"]]
+                if prefix:
+                    entries.append((prefix + "AGENTS.md", route))
+                for name, path in entries:
                     # Host filesystem timestamps and permissions are not release inputs.
-                    info = zipfile.ZipInfo(relative, date_time=(1980, 1, 1, 0, 0, 0))
+                    info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
                     info.create_system = 3
                     info.external_attr = 0o100644 << 16
-                    archive.writestr(info, (temp / relative).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+                    archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
         try:

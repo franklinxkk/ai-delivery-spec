@@ -256,12 +256,22 @@ def test_cli_distinguishes_a_missing_source_from_a_scope_cut(publishing, tmp_pat
     seed = publishing["requirements"][0]["id"]
     restricted_target = publishing["requirements"][0]["source_refs"][0]
     public_cli = "ai_delivery_spec_cli.py"
+    for entry in [(public_cli, "query-truth"), ("query_product_truth.py",)]:
+        help_text = run(*entry, "--help")
+        assert help_text.returncode == 0
+        assert all(term in help_text.stdout for term in ("0", "partial", "closure.status", "closure.gaps"))
+    full = tmp_path / "full.yaml"
+    complete = run(public_cli, "query-truth", "--truth", PUBLISHING, "--id", seed, "--output", full)
+    assert complete.returncode == 0 and "PASS" in complete.stdout
+    closure = yaml.safe_load(full.read_bytes())["closure"]
+    assert closure["status"] == "complete" and not closure["gaps"]
     scoped_state = tmp_path / "state.yaml"
     state_hash = write_scoped_state(PUBLISHING, scoped_state, [seed], [restricted_target])
     output = tmp_path / "partial.yaml"
     limited = run(public_cli, "query-truth", "--truth", PUBLISHING, "--id", seed, "--include-reverse",
                   "--execution-state", scoped_state, "--output", output)
     assert limited.returncode == 0 and "PARTIAL" in limited.stdout, limited.stdout + limited.stderr
+    assert "closure.status" in limited.stdout and "closure.gaps" in limited.stdout
     assert restricted_target not in limited.stdout + limited.stderr
     result = yaml.safe_load(output.read_bytes())
     assert set(record_ids(payload(result))) == {seed}

@@ -25,7 +25,7 @@ def load_declarations(raw: str) -> dict:
         raise ValueError("Declaration root must be an object")
     return value
 
-VERSION = "5.5.8"
+VERSION = "5.6.0"
 MODES = {"direct", "card", "prd"}
 RISK_SIGNALS = {
     "state": ("states", "cross_module_state", "approval", "workflow"),
@@ -309,7 +309,7 @@ def prose_content_locations(body: str) -> dict[str, bool]:
     """Locate content, not business truth; retain numeric Word projection hierarchy."""
     patterns = {
         "scope": r"范围|目标|差异|scope|goal|delta",
-        "behavior": r"行为|规则|变更|结果|新增|编辑|派生|操作|流程|behavior|rule|change|result|create|edit|derive|workflow",
+        "behavior": r"行为|规则|变更|结果|新增|编辑|派生|操作|流程|(?:提交|保存)(?:前|时|后|与|并|和)|behavior|rule|change|result|create|edit|derive|workflow",
         "acceptance": r"验收|验证|acceptance|verification",
     }
     masked = prose_lines(body)

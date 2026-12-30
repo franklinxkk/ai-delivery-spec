@@ -159,6 +159,63 @@ def test_packager_rejects_source_only_link_before_zip_creation(tmp_path, monkeyp
         assert "SKILL.md" in package.namelist() and "maintainer/evidence.md" not in package.namelist()
 
 
+def test_new_project_preserves_exact_runtime_and_has_only_one_extra_route(tmp_path, monkeypatch):
+    build = builder()
+    monkeypatch.setattr(build, "self_check", lambda root: [])
+    monkeypatch.setattr(build, "source_revision", lambda: ("c" * 40, False))
+    runtime, project = tmp_path / "runtime.zip", tmp_path / "project.zip"
+    for path, flags in ((runtime, []), (project, ["--codex-project"])):
+        monkeypatch.setattr(sys, "argv", ["build", "--release", "--output", str(path), *flags])
+        assert build.main() == 0
+    with zipfile.ZipFile(runtime) as a, zipfile.ZipFile(project) as b:
+        prefix = "ai-delivery-spec-project/"
+        route = prefix + "AGENTS.md"
+        skill = yaml.safe_load(a.read("SKILL.md").decode().split("---", 2)[1])["name"]
+        package = prefix + f".agents/skills/{skill}/"
+        assert len(b.namelist()) == len(a.namelist()) + 1
+        assert "AGENTS.md" not in a.namelist()
+        assert b.read(route) == (ROOT / "maintainer/examples/codex-project-routing.md").read_bytes()
+        assert f".agents/skills/{skill}/SKILL.md" in b.read(route).decode()
+        for name in a.namelist():
+            assert b.read(package + name) == a.read(name)
+
+
+def test_standalone_identity_and_legacy_build(tmp_path, monkeypatch):
+    import hashlib
+    build = builder()
+    monkeypatch.setattr(build, "self_check", lambda root: [])
+    monkeypatch.setattr(build, "source_revision", lambda: ("d" * 40, False))
+    names = ["ai-delivery-spec", "complex-prd-handoff"]
+    for name, flags in zip(names, [[], ["--handoff-name"]]):
+        archive = tmp_path / (name + ".zip")
+        monkeypatch.setattr(sys, "argv", ["build", "--release", "--output", str(archive), *flags])
+        assert build.main() == 0
+        with zipfile.ZipFile(archive) as z:
+            assert [n for n in z.namelist() if Path(n).name in ("AGENTS.md", "SKILL.md")] == ["SKILL.md"]
+            skill = z.read("SKILL.md").decode()
+            assert yaml.safe_load(skill.split("---", 2)[1])["name"] == name
+            prompt = yaml.safe_load(z.read("agents/openai.yaml"))["interface"]["default_prompt"]
+            guide = z.read("README.md").decode()
+            assert "$" + name + " " in prompt and "$" + name + " " in guide
+            assert all(f"`{identifier}/`" in guide for identifier in names)
+            manifest = json.loads(z.read("runtime-manifest.json"))
+            for item in manifest["files"]:
+                data = z.read(item["path"])
+                assert hashlib.sha256(data).hexdigest() == item["sha256"] and len(data) == item["size"]
+                if name == names[0]:
+                    assert data == (ROOT / item["path"]).read_bytes()
+
+
+def test_project_build_without_route_does_not_write_partial_archive(tmp_path, monkeypatch):
+    build = builder()
+    archive = tmp_path / "project.zip"
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["build", "--codex-project", "--output", str(archive)])
+    with pytest.raises(SystemExit) as err:
+        build.main()
+    assert err.value.code == 2 and not archive.exists()
+
+
 def test_packaged_link_check_handles_unicode_references_and_code_examples(tmp_path):
     build = builder()
     (tmp_path / "团队 规范.md").write_text("# Team", encoding="utf-8")

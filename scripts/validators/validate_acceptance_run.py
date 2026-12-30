@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -24,13 +25,16 @@ if hasattr(sys.stderr, "reconfigure"):
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from cli_support import input_error_detail, read_utf8_input
+from change_package_contract import meaningful
 from stage_contract import markdown_frontmatter
-from validators.validate_prd_semantics import collect_defined_ids
+from validators.validate_prd_semantics import PrdIds, collect_prd_ids
 SCHEMA = ROOT / "schemas" / "acceptance-run.schema.json"
 
 
 def local_evidence_path(document_path: Path, uri: str) -> tuple[Path | None, str | None]:
     """Resolve a local evidence URI without allowing it to escape the ARUN directory."""
+    if not meaningful(uri):
+        return None, "证据引用为空或仍是占位，请填写实际回执。"
     try:
         parsed = urlsplit(uri)
     except ValueError as exc:
@@ -40,13 +44,13 @@ def local_evidence_path(document_path: Path, uri: str) -> tuple[Path | None, str
     if parsed.scheme or parsed.netloc:
         return None, f"不支持的证据 URI：{uri}；仅允许相对路径或 http(s) URL"
     relative = Path(unquote(parsed.path))
-    if relative.is_absolute():
+    if relative.anchor or ":" in str(relative) or "\0" in str(relative):
         return None, f"本地证据必须使用 ARUN 目录内的相对路径：{uri}"
-    root = document_path.parent.resolve()
-    candidate = (root / relative).resolve()
     try:
+        root = document_path.parent.resolve()
+        candidate = (root / relative).resolve()
         candidate.relative_to(root)
-    except ValueError:
+    except (OSError, ValueError, RuntimeError):
         return None, f"本地证据路径越过 ARUN 目录：{uri}"
     if not candidate.is_file():
         return None, f"本地证据文件不存在：{uri}"
@@ -84,9 +88,18 @@ def validate_evidence_refs(document: dict, document_path: Path, *, verify_local:
             if verify_local and not readable_receipt(document_path, local_path):
                 failures.append(f"{owner} 的本地回执为空、不可读或指回记录自身：{ref}")
                 return False
-            if expected_hash and hashlib.sha256(local_path.read_bytes()).hexdigest() != expected_hash:
-                failures.append(f"{owner} 的证据哈希不一致：{ref}")
-                return False
+            if expected_hash:
+                digest = hashlib.sha256()
+                try:
+                    with local_path.open("rb") as stream:
+                        for chunk in iter(lambda: stream.read(65536), b""):
+                            digest.update(chunk)
+                except OSError:
+                    failures.append(f"{owner} 的证据无法读取：{ref}")
+                    return False
+                if digest.hexdigest() != expected_hash:
+                    failures.append(f"{owner} 的证据哈希不一致：{ref}")
+                    return False
         return local_path is not None
 
     accepted = document.get("conclusion") in {"accepted", "accepted_with_conditions"}
@@ -110,14 +123,63 @@ def validate_evidence_refs(document: dict, document_path: Path, *, verify_local:
     return failures
 
 
+def _small_text(path: Path) -> str | None:
+    if path.suffix.casefold() not in {".txt", ".md", ".log"}:
+        return None
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(65537)
+        return data.decode("utf-8-sig") if len(data) <= 65536 else None
+    except (OSError, UnicodeError):
+        return None
+
+
 def readable_receipt(record: Path, path: Path) -> bool:
     try:
         if path.samefile(record):
             return False
+        text = _small_text(path)
+        if text is not None:
+            return meaningful(text)
         with path.open("rb") as stream:
             return bool(stream.read(1))
     except OSError:
         return False
+
+
+def _labels(text: str) -> dict[str, str]:
+    """Only unambiguous label + numeric ID pairs. Differences are review hints."""
+    values = {}
+    for key, value in re.findall(r"(?<!\w)([^\W\d_]{1,20})[ \t:：#]+([0-9]{1,32})(?![0-9.\-])", text):
+        values.setdefault(key, set()).add(value)
+    return {key: next(iter(ids)) for key, ids in values.items() if len(ids) == 1}
+
+
+def receipt_scope(doc: dict, path: Path) -> list[dict]:
+    """Point reviewers to the original receipt. A digest never proves its business meaning."""
+    catalog = {e["id"]: e["uri"] for e in doc.get("evidence_catalog", [])}
+    rows, labels = [], {}
+    for item in doc["items"]:
+        if not item["evidence_refs"]:
+            continue
+        row = dict(item=item["id"], acceptance_ref=item["acceptance_ref"],
+                   requirement_refs=item["requirement_refs"], evidence_refs=[])
+        expected = _labels(item["actual_result"])
+        for ref in item["evidence_refs"]:
+            uri = catalog.get(ref, ref)
+            local, _ = local_evidence_path(path, uri)
+            # Never expose URL query strings, receipt contents or observed IDs in reports.
+            display = ref if ref in catalog else (ref.partition("?")[0] if local else "(remote)")
+            row["evidence_refs"].append(display)
+            if local and expected:
+                if local not in labels:
+                    labels[local] = _labels(_small_text(local) or "")
+                actual = labels[local]
+                differences = sorted(k for k in expected.keys() & actual.keys() if expected[k] != actual[k])
+                if differences:
+                    row.setdefault("identifier_conflicts", {})[display] = differences
+        rows.append(row)
+    return rows
 
 
 def execution_denied(environment: str, kind: str) -> bool:
@@ -196,7 +258,24 @@ def summarize_acceptance_claims(claims: list[dict]) -> dict[str, set[str]]:
     return summary
 
 
-def validate_acceptance_document(doc: object, path: Path, baseline: Path | None = None) -> list[dict[str, str]]:
+def _current_links(ids: PrdIds, registers: dict[Path, dict], version: str) -> dict[str, list[tuple[str, set[str]]]]:
+    """The gate may supply already validated registers. They cannot define missing PRD IDs."""
+    links = {ref: [(f"规格第 {line} 行", targets) for line, targets in declarations]
+             for ref, declarations in ids.acceptance_links.items()}
+    for path, register in registers.items():
+        if register.get("current_baseline", version) != version:
+            continue
+        for item in register["requirements"]:
+            if (item["baseline_version"] == version and item["acceptance_refs"]
+                    and item["stage"] in {"baselined", "acceptance", "accepted", "closed"}):
+                links.setdefault(item["id"], []).append((f"登记册 {path}", set(item["acceptance_refs"])))
+    return links
+
+
+def validate_acceptance_document(doc: object, path: Path, baseline: Path | None = None, *,
+                                 unchecked_pairs: list[str] | None = None,
+                                 registers: dict[Path, dict] | None = None,
+                                 read_baseline: Callable[[Path], str] = read_utf8_input) -> list[dict[str, str]]:
     """One semantic authority for the standalone CLI and the composed gate."""
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     issues = [
@@ -209,7 +288,7 @@ def validate_acceptance_document(doc: object, path: Path, baseline: Path | None 
         issues.append(dict(code=code, message=message, ref=ref))
     if baseline is not None:
         try:
-            raw = read_utf8_input(baseline)
+            raw = read_baseline(baseline)
             metadata = markdown_frontmatter(raw.lstrip("\ufeff"))
         except (OSError, ValueError) as exc:
             add("ACCEPTANCE-BASELINE-READ", f"无法读取指定的需求基线：{exc}", str(baseline))
@@ -218,15 +297,31 @@ def validate_acceptance_document(doc: object, path: Path, baseline: Path | None 
             add("ACCEPTANCE-BASELINE-HASH", "本次规格与记录中的 baseline_hash 不匹配或记录缺少摘要。", "baseline_hash")
         if str(metadata.get("baseline_version", "")) != doc["baseline_version"]:
             add("ACCEPTANCE-BASELINE-VERSION", "指定规格与验收记录的 baseline_version 不一致或规格未声明版本。", "baseline_version")
-        defined = collect_defined_ids(raw.lstrip("\ufeff"))
+        ids = collect_prd_ids(raw)
+        links = _current_links(ids, registers or {}, doc["baseline_version"])
         for item in doc["items"]:
-            if item["acceptance_ref"] not in defined:
-                add("ACCEPTANCE-BASELINE-AC", "在指定规格中找不到该验收条件的定义。", item["acceptance_ref"])
+            ac = item["acceptance_ref"]
+            if ac not in ids.defined:
+                add("ACCEPTANCE-BASELINE-AC", f"{item['id']} 的验收条件在指定规格中没有定义。请核对验收项及适用范围。", ac)
             for requirement in item["requirement_refs"]:
-                if requirement not in defined:
+                if requirement not in ids.defined:
                     add("ACCEPTANCE-BASELINE-REQ",
                         f"{item['id']} 引用的需求在指定规格中没有定义。请核对本次验收对象及规格范围。",
                         requirement)
+                    continue
+                if ac not in ids.defined:
+                    continue
+                # The owner of an explicit list constrains only its own links.
+                # An AC may apply to several requirements, and vice versa.
+                pair = f"{item['id']} / {ac} / {requirement}"
+                for owner, target in ((ac, requirement), (requirement, ac)):
+                    for source, targets in links.get(owner, []):
+                        if target not in targets:
+                            add("ACCEPTANCE-BASELINE-MAPPING",
+                                f"{source}中 {owner} 的对应项为 {', '.join(sorted(targets))}，"
+                                f"不含 {target}。请按实际执行对象核对记录和本次规格中的对应关系。", pair)
+                if unchecked_pairs is not None and ac not in links and requirement not in links:
+                    unchecked_pairs.append(pair)
     if execution_denied(str(doc.get('environment', '')), doc.get('execution_type')):
         add("ACCEPTANCE-EXECUTION-CONFLICT", "execution_type 与环境中的未执行声明冲突；按实际执行修正，不升级证据等级")
     for message in validate_evidence_refs(doc, path, verify_local=baseline is not None):
@@ -237,9 +332,9 @@ def validate_acceptance_document(doc: object, path: Path, baseline: Path | None 
         if item['id'] in seen:
             add("ACCEPTANCE-DUPLICATE-ITEM", "验收项 ID 重复，不能覆盖先前结果", item['id'])
         seen.add(item['id'])
-        if item.get('result') == 'pass' and not item.get('actual_result', '').strip():
+        if item.get('result') == 'pass' and not meaningful(item.get('actual_result')):
             add("ACCEPTANCE-PASS-NO-EVIDENCE", "pass 项必须填写实际结果和证据引用", item['id'])
-        elif item.get('result') in {'fail', 'blocked'} and not item.get('actual_result', '').strip():
+        elif item.get('result') in {'fail', 'blocked'} and not meaningful(item.get('actual_result')):
             add("ACCEPTANCE-RESULT-MISSING", "失败或阻塞项须记录实际结果/阻塞原因，不能用空白结果升级验证状态", item['id'])
     conclusion = doc.get("conclusion")
     accepted = conclusion in {"accepted", "accepted_with_conditions"}
@@ -285,12 +380,20 @@ def main() -> int:
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         print(f"FAIL: ACCEPTANCE-INPUT {args.document}: {input_error_detail(exc)}; 检查路径、UTF-8 编码及 YAML 缩进后重跑。")
         return 1
-    issues = validate_acceptance_document(doc, args.document, args.baseline)
+    unchecked_pairs = []
+    issues = validate_acceptance_document(doc, args.document, args.baseline, unchecked_pairs=unchecked_pairs)
+    for pair in unchecked_pairs:
+        print(f"INFO: {pair} 未定位到明确的机器映射，未核对需求与验收条件的对应关系。请对照原规格确认。")
     if issues:
         for item in issues:
             print(f"FAIL: {item['code']} {item['ref']}: {item['message']}")
         return 1
     scope = "已比对指定规格并核对适用的本地回执引用" if args.baseline else "仅检查记录中的声明与引用，未比对当前规格"
+    for row in receipt_scope(doc, args.document):
+        for ref, labels in row.get("identifier_conflicts", {}).items():
+            print(f"INFO: {row['item']} 与 {ref} 的“{'、'.join(labels)}”编号不同，请核实是否同一对象。")
+        print(f"INFO: {row['item']} / {row['acceptance_ref']} / {', '.join(row['requirement_refs'])} "
+              f"请对照 {', '.join(row['evidence_refs'])} 核实回执内容是否支持本次对象及动作。")
     print(f"PASS: {doc.get('run_id')} {scope}（记录结论：{doc.get('conclusion')}）；未核实执行及签认的真实性")
     return 0
 

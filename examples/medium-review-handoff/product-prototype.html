@@ -56,7 +56,7 @@ function renderProduct(){
 }
 function applyBusiness(action){const result=request(action);say(result.message);if(result.ok){readVersion=currentOrder().version;if(action==='complete')q('#drawer').hidden=true}renderProduct();return result}
 function openDetail(){if(!readDatabase())return;q('#drawer').hidden=false;readVersion=currentOrder().version;q('#completion-note').value=currentOrder().note;q('#drawer-feedback').hidden=true;renderProduct()}
-function refreshOrder(){if(!readDatabase())return;readVersion=currentOrder().version;renderProduct();say('已读取最新版本，说明已保留，请重新确认。')}
+function refreshOrder(){if(!readDatabase())return;readVersion=currentOrder().version;renderProduct();if(q('#completion-note').readOnly)q('#completion-note').value=currentOrder().note;say(q('#drawer').hidden?'已刷新工单 '+selectedBusinessObject+'。':q('#completion-note').readOnly?'已读取最新版本。':'已读取最新版本，说明已保留，请重新确认。')}
 
 const actionRegistry={
  'ACT-X-NAVIGATE':()=>{q('#drawer').hidden=true;renderProduct()},
@@ -64,7 +64,7 @@ const actionRegistry={
  'ACT-X-CONFIRM':()=>applyBusiness('complete')
 };
 document.addEventListener('click',event=>{const node=event.target.closest('[data-action]');if(node)actionRegistry[node.dataset.action]?.(node)});
-q('#order-list').addEventListener('click',e=>{const button=e.target.closest('[data-order-id]');if(!button)return;selectedBusinessObject=button.dataset.orderId;readVersion=currentOrder().version;q('#drawer').hidden=true;q('#completion-note').value='';renderProduct()});
+q('#order-list').addEventListener('click',e=>{const button=e.target.closest('[data-order-id]');if(!button||button.dataset.orderId===selectedBusinessObject)return;selectedBusinessObject=button.dataset.orderId;readVersion=currentOrder().version;q('#drawer').hidden=true;q('#completion-note').value='';renderProduct();say('已选择工单 '+selectedBusinessObject+'。')});
 q('#open-detail').onclick=openDetail;
 q('#close-detail').onclick=()=>{q('#drawer').hidden=true;renderProduct()};
 q('#refresh-order').onclick=refreshOrder;q('#refresh-list-order').onclick=refreshOrder;

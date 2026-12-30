@@ -11,12 +11,13 @@
 | YAML 元数据报错 | 按报错文件和行列修括号、引号、缩进或分隔线；尚未检查业务内容，不为语法错误补需求。 |
 | Gate 返回 GATE-INPUT-FORMAT / ENCODING / READ | 这是输入错误，内容尚未检查；JSON 保留 BLOCKED、assessment.kind=input_error、对象路径与恢复方法，退出码为2。保留 Word/PDF 等原件，另存 UTF-8 文本投影，按原件核对图表与排版；不要改扩展名或忽略解码错误来绕过。修正输入后重跑。 |
 | 文件或依赖缺失 | 使用本次输出的绝对路径和当前 Python 解释器命令；确认输入存在后重跑，未读取不能称检查完成。 |
-| `query-truth` 已写出文件，但显示 `PARTIAL` | 先看 `closure.gaps`。超出读取范围的数据由有权限的人核对；来源缺失、引用格式错误则回到原文修正。`complete` 表示本次输出的内部引用可解析。外部评审等记录列在 `unverified_external_refs`，仍需查看原件。 |
+| `query-truth` 退出码为 0，引用齐了吗？ | 0 表示已写出切片。先看 `closure.status` 和 `closure.gaps`。若为 `partial`，范围外的引用请有权限的人核对，来源缺失或格式错误回原文修正。`complete` 只表示内部引用可解析，`closure.unverified_external_refs` 仍需查原件。 |
 | 要复现发行版的 Python 检查环境 | 在独立虚拟环境中用 `python -m pip install -r scripts/requirements.txt` 安装。本次清单固定两项直接依赖。已有环境实际使用的版本可用 `python -m pip show PyYAML jsonschema` 查看。 |
 | Gate 报 GAP | 看具体 ref 和未证明事项；可能是定位/证据不足，不能一律理解为业务缺失。 |
 | 局部 gate 被其他模块影响 | 使用 scope-ref；明确归属的正文发现可排除，无归属疑点仍待核实。不要通过删内容或降低等级隐藏缺口。 |
 | 语义评阅显示 pass | 脚本只检查范围、版本与引用声明；仍需实际读取证据，不能证明签署者身份或全部业务正确。 |
 | 原型可点击但主链走不通 | 核实对象、状态、版本、身份键与下一守卫；检查最终生效处理器，而非只数按钮。 |
+| 输入失焦或操作迟缓 | 排查父监听误收输入、重复绑定或整片重绘。必要时用事件委托，保留焦点与草稿，检查弹层对象。不要为性能猜测删功能。 |
 | 影响清单过长 | 查看每项依赖路径、实际消费者及旧对象；图可达先是候选，核实和修改授权分开。 |
 | 影响清单太短 | 看深度截断、未知引用、缺失种子和未盘点消费者；空清单不证明无影响。 |
 | 不知道该选哪个模板 | 清晰小改直接回填；独立小需求用需求卡；复杂模块用正式PRD。过程记录与机器合同只在实际需要时启用，不一次交付所有模板。 |
@@ -44,7 +45,11 @@ python scripts/ai_delivery_spec_cli.py explain-finding SPEC-REVIEW-EVIDENCE
 
 PRD gate 的 PASS 是确定性声明检查结果；GAP 为待评阅/待证据，BLOCK 为发现的合同矛盾或当前阶段阻断。旧专业工具仍按其 Schema 执行。默认不运行 full/handoff；需要该合同才准备相应输入。
 
-机器 JSON 中的原始 code、artifact、ref 和技术明细用于定位。无法识别的错误不要伪称已知修复；保留命令、输入版本、stderr 和退出码。修复后重跑受影响检查。
+按每一条 severity 判定，code 定位问题，不能固定级别。例如 PRD-DANGLING-REF 一般提及可为 INFO，“详见”所指落空可为 BLOCK。先辨别索引与重号定义。已确认的决定回查原授权、对象、原意与有效时间，未定位原件就保留未核，不能补写一个称谓消除提示。
+
+批量盘点用 `gate --profile auto --artifact FILE --format json`，按主产物声明分流。HTML 仅看前 65536 字符的界面标记，识别不出或仅为旁证返回 NEEDS_CLASSIFICATION。已知用途时直接指定相应 profile。分诊单独用 `triage --input FILE --format json`，默认 Markdown，建议不计为验收。保留每条 status、进程码、stderr 和实际覆盖。GAPS 另计。未分类或原型超预算 INCOMPLETE 返回 5，不按通过计。原型检查进程默认 90 秒，按需设 `--timeout 180`，分别复查未完入口与依赖，超时时的 partial_findings 只列中断前发现。
+
+验收按同版同对象的记录一起看。acceptance_signed_runs 只列签收声明，acceptance_outstanding 保留尚未证实接受的条件与记录。回执引用、摘要与正文支持哪笔操作分别核对，未映射的对象不宣称通过。
 
 若门禁误认格式或环境不可用，保留失败证据，按同一规则人工核对受影响项并修工具，不删除业务内容换绿灯。可继续独立的语义和运行验证；静态失败与业务结论分别报告。prototype PASS 不执行按钮、接口或 SQL，也不证明导出文件存在、指标含义正确、跨产物语义一致；用可重置数据执行主链、关键拒绝与恢复，并比对真实结果。不要仅增加 data-assert 或 ARUN 标签冒充运行过。
 

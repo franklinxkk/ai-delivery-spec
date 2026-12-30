@@ -24,16 +24,14 @@ for _candidate in (SCRIPT_DIR, SCRIPT_DIR / "validators"):
 from jsonschema import Draft202012Validator, FormatChecker
 
 from cli_support import validation_environment
-from scan_prototype_css import scan as scan_prototype_css
+from scan_prototype_css import RULE, STYLE_BLOCK, VOID_TAGS, CSS_LITERAL, scan as scan_prototype_css
 from extract_interaction_ledger import (
-    _javascript_brace_pairs,
-    _lexical_scope_at,
+    ScriptScan, _id_bound_actions,
+    PrototypeMarkup,
     _mask_javascript_literals,
     attribute_inventory,
     dynamic_attribute_fragments,
-    extract_dynamic_anchor_actions,
-    extract_handler_actions,
-    inspect_runtime_action_assignments,
+    script_action_inventory,
 )
 from validate_acceptance_run import validate_acceptance_document, execution_environment, acceptance_results
 
@@ -65,6 +63,7 @@ class _InlineHandlerCollisionParser(HTMLParser):
         self.fragment = ""
         self.candidates = []
         self.scripts = []
+        self.starts = [0]
         self.in_script = False
 
     def feed(self, data):
@@ -105,7 +104,9 @@ class _InlineHandlerCollisionParser(HTMLParser):
     def handle_data(self, data):
         if self.in_script and self.origin == "DOM":
             line, column = self.getpos()
-            offset = sum(len(part) for part in self.raw.splitlines(keepends=True)[:line - 1]) + column
+            while len(self.starts) < line:
+                self.starts.append(self.raw.index("\n", self.starts[-1]) + 1)
+            offset = self.starts[line - 1] + column
             self.scripts.append((offset, data))
 
     def handle_endtag(self, tag):
@@ -165,88 +166,13 @@ def _direct_html_literal(source, start):
     return None
 
 
-def _mask_html_sink_scripts(source):
-    """Hide nested template boundaries before using the existing JS masker.
-
-    The shared masker treats a whole backtick literal as opaque, but a nested
-    backtick in ${...} can make it lose the boundary of later real code. This
-    small lexical pass only balances templates/interpolation; it never evaluates
-    expressions or follows their HTML. Unbalanced/deep templates hide the tail
-    conservatively. String/comment/regex recognition stays with the shared tool.
-    """
-    def is_code(prefix):
-        return _mask_javascript_literals(prefix + " @").endswith("@")
-
-    def template_end(start, depth):
-        if depth > 24:
-            return None
-        cursor = start + 1
-        while cursor < len(source):
-            if source[cursor] == "\\":
-                cursor += 2
-            elif source[cursor] == "`":
-                return cursor + 1
-            elif source.startswith("${", cursor):
-                cursor = interpolation_end(cursor + 2, depth + 1)
-                if cursor is None:
-                    return None
-            else:
-                cursor += 1
-        return None
-
-    def interpolation_end(start, depth):
-        cursor, braces, pieces = start, 1, []
-        while cursor < len(source):
-            marker = re.search(r"[{}`]", source[cursor:])
-            if marker is None:
-                return None
-            at = cursor + marker.start()
-            pieces.append(source[cursor:at])
-            if not is_code("".join(pieces)):
-                pieces.append(source[at])
-                cursor = at + 1
-                continue
-            if source[at] == "`":
-                end = template_end(at, depth)
-                if end is None:
-                    return None
-                # At a proven code boundary, only the last expression token
-                # is needed by the shared masker's regex/division heuristic.
-                pieces = ["0"]
-                cursor = end
-            else:
-                braces += 1 if source[at] == "{" else -1
-                if braces == 0:
-                    return at + 1
-                pieces = [source[at]]
-                cursor = at + 1
-        return None
-
-    shadow = list(source)
-    cursor = 0
-    prefix_start, prefix_token = 0, ""
-    while (at := source.find("`", cursor)) >= 0:
-        if not is_code(prefix_token + source[prefix_start:at]):
-            cursor = at + 1
-            continue
-        end = template_end(at, 0)
-        if end is None:
-            end = len(source)
-        for position in range(at, end):
-            if shadow[position] not in "\r\n":
-                shadow[position] = " "
-        # Preserve an expression token for regex-versus-division classification.
-        shadow[at] = "0"
-        cursor = end
-        prefix_start, prefix_token = end, "0"
-    return _mask_javascript_literals("".join(shadow))
-
-
 def inline_handler_collisions(raw):
     parser = _InlineHandlerCollisionParser(raw)
     parser.feed(raw)
     for script_offset, script in parser.scripts:
-        masked = _mask_html_sink_scripts(script)
+        if "innerHTML" not in script and "outerHTML" not in script:
+            continue
+        masked = _mask_javascript_literals(script)
         for write in re.finditer(r"\.(innerHTML|outerHTML)\s*\+?=(?!=|>)", masked):
             literal = _direct_html_literal(script, write.end())
             if literal is None:
@@ -275,7 +201,8 @@ def _has_context_event_listener(scripts: str, event_name: str) -> bool:
     """
     if not event_name:
         return False
-    masked = _mask_javascript_literals(scripts)
+    scan = ScriptScan(scripts)
+    masked = scan.masked
     identifier = r"[A-Za-z_$][\w$]*"
     literal = re.compile(r"(['\"`])" + re.escape(event_name) + r"\1(?=\s*[,;)\r\n}]|$)")
     calls = re.finditer(r"\baddEventListener\s*\(\s*", masked)
@@ -295,7 +222,7 @@ def _has_context_event_listener(scripts: str, event_name: str) -> bool:
         name = argument.group(1)
         writes = []
         for assignment in re.finditer(rf"(?<![\w$.]){re.escape(name)}\b\s*=(?!=|>)", masked[:call.start()]):
-            scope = _lexical_scope_at(scripts, assignment.start())
+            scope = scan.lexical.at(assignment.start())
             if scope[0] <= call.start() < scope[1]:
                 writes.append((scope[0], assignment.start(), assignment.end()))
         if not writes:
@@ -354,6 +281,28 @@ def scaffolding_terms() -> tuple[str, ...]:
     return _scaffolding_terms_cache
 
 
+def _forwarded_page(markup: PrototypeMarkup) -> str:
+    """A local link and matching top-level literal redirect, never a visited page."""
+    if markup.has_controls or len(markup.links) != 1:
+        return ""
+    (target,) = markup.links
+    navigate = re.compile(
+        r"""(?:^|[;\n])\s*((?:window\.)?location\.(?:assign|replace))\s*\(\s*"""
+        r"""(['"])([^'"]+)\2\s*\)""",
+    )
+    for src, code, _, _ in markup.scripts:
+        if src is not None:
+            continue
+        scan = ScriptScan(code)
+        for match in navigate.finditer(code):
+            start = match.start(1)
+            if (re.split(r"[?#]", match[3], 1)[0] == target
+                    and scan.masked.startswith(match[1], start)
+                    and scan.lexical.at(start)[0] == 0):
+                return target
+    return ""
+
+
 def _visible_text(raw: str) -> str:
     """Strip scripts, styles, comments and tags, leaving user-visible copy."""
     text = re.sub(r"<script\b.*?</script>", " ", raw, flags=re.I | re.S)
@@ -362,29 +311,56 @@ def _visible_text(raw: str) -> str:
     return re.sub(r"<[^>]+>", " ", text)
 
 
-class _StaticAnchorParser(HTMLParser):
-    """Count document nodes, never markup strings used to redraw those nodes."""
+def _missing_report_source(source: str) -> bool:
+    """Only stat explicit local references, relative to the invoking directory."""
+    value = source.strip()
+    if re.match(r"^[\\/]{2}|^[a-z][a-z0-9+.-]+:", value, re.I) or "://" in value:
+        return False  # Network references remain declarations. Never follow them.
+    file = re.search(r"\.(md|markdown|txt|pdf|docx?|xlsx?|pptx?|html?|csv|json|ya?ml|rtf|odt|png|jpe?g)(?:\s*#.*)?$", value, re.I)
+    if not file and not re.match(r"(?:[a-zA-Z]:|\.\.?)?[\\/]", value):
+        return False  # A clause, section number or free-text explanation is valid.
+    name = value[:file.end(1)] if file else value  # A # before the suffix belongs to the filename.
+    try:
+        return not Path(name).is_file()
+    except (OSError, ValueError):
+        return True
 
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.testids = []
-        self.inert_depth = 0
+
+class _ReportText(HTMLParser):
+    """Exclude non-content and simple hidden subtrees, without claiming a computed style."""
+    def __init__(self, source):
+        super().__init__()
+        self.skipping = []
+        self.content = False
+        self.styles = {}
+        for block in STYLE_BLOCK.findall(re.sub(r"<!--.*?-->", "", source, flags=re.S)):
+            css = CSS_LITERAL.sub("", block)
+            if "@" in css:  # conditional layouts require a browser
+                continue
+            for selectors, declarations in RULE.findall(css):
+                for key in selectors.split(","):
+                    self.styles.setdefault(key.strip(), []).append(declarations)
+        self.feed(source)
+        self.close()
 
     def handle_starttag(self, tag, attrs):
-        if tag == "template":
-            self.inert_depth += 1
-        if not self.inert_depth:
-            value = dict(attrs).get("data-testid")
-            if value:
-                self.testids.append(value)
-
-    def handle_startendtag(self, tag, attrs):
-        if tag != "template":
-            self.handle_starttag(tag, attrs)
+        if tag in VOID_TAGS:
+            return
+        props = dict(attrs)
+        keys = [tag, "#" + (props.get("id") or "")] + ["." + c for c in (props.get("class") or "").split()]
+        css = ";".join([d for k in keys for d in self.styles.get(k, [])] + [props.get("style") or ""])
+        props_css = dict(re.findall(r"(?:^|;)\s*(display|visibility)\s*:\s*([\w-]+)", css.lower()))
+        if (self.skipping or "hidden" in props or tag in {"title", "style", "script", "template", "noscript"}
+                or props_css.get("display") == "none" or props_css.get("visibility") in {"collapse", "hidden"}):
+            self.skipping.append(tag)
 
     def handle_endtag(self, tag):
-        if tag == "template" and self.inert_depth:
-            self.inert_depth -= 1
+        if tag in self.skipping:
+            del self.skipping[len(self.skipping) - 1 - self.skipping[::-1].index(tag):]
+
+    def handle_data(self, data):
+        if not self.skipping and data.strip():
+            self.content = True
 
 
 class _ReviewStatusParser(HTMLParser):
@@ -753,190 +729,6 @@ def _review_lens_coverage(raw: str) -> tuple[
         {key: " ".join(parts).strip() for key, parts in parser.step_text.items()},
         parser.step_applicability,
     )
-
-
-def _handler_actions(scripts: str) -> set[str]:
-    """Extract action IDs from the shared interaction-ledger parser."""
-    return set(extract_handler_actions(scripts))
-
-
-class _StaticActionTargets(HTMLParser):
-    """Keep actual nodes and ancestry for ID bindings and native form submit."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.nodes: list[tuple[str, dict[str, str], int | None, bool]] = []
-        self.stack: list[int] = []
-
-    def handle_starttag(self, tag, attrs):
-        parent = self.stack[-1] if self.stack else None
-        inert = tag in {"template", "script", "style"} or (parent is not None and self.nodes[parent][3])
-        self.nodes.append((tag, dict(attrs), parent, inert))
-        if tag not in _ReviewStatusParser._VOID_TAGS:
-            self.stack.append(len(self.nodes) - 1)
-
-    def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
-        if tag not in _ReviewStatusParser._VOID_TAGS:
-            self.handle_endtag(tag)
-
-    def handle_endtag(self, tag):
-        for position in range(len(self.stack) - 1, -1, -1):
-            if self.nodes[self.stack[position]][0] == tag:
-                self.stack = self.stack[:position]
-                break
-
-
-def _id_bound_actions(raw: str, scripts: str) -> set[str]:
-    """Recognize explicit DOM-ID handlers without inventing action dispatch.
-
-    Only actual, uniquely identified nodes qualify. A thin ID helper must have
-    an exact getElementById body; unknown/reassigned/shadowed helpers do not.
-    Native submit belongs to its form, not every button under that form.
-    This remains static binding evidence, not proof that a handler ran.
-    """
-    parser = _StaticActionTargets()
-    parser.feed(raw)
-    ids: dict[str, list[int]] = defaultdict(list)
-    for index, (_tag, attrs, _parent, inert) in enumerate(parser.nodes):
-        if not inert and attrs.get("id"):
-            ids[attrs["id"]].append(index)
-    targets = {key: values[0] for key, values in ids.items() if len(values) == 1}
-    masked = _mask_javascript_literals(scripts)
-    braces = _javascript_brace_pairs(masked)
-    ident = r"[A-Za-z_$][\w$]*"
-    helpers: dict[str, tuple[int, int]] = {}
-    helper_patterns = (
-        rf"\bconst\s+({ident})\s*=\s*\(?\s*({ident})\s*\)?\s*=>\s*document\.getElementById\(\s*\2\s*\)(?=\s*[;,\r\n])",
-        rf"\bfunction\s+({ident})\s*\(\s*({ident})\s*\)\s*\{{\s*return\s+document\.getElementById\(\s*\2\s*\)\s*;?\s*\}}",
-    )
-    for pattern in helper_patterns:
-        for match in re.finditer(pattern, masked):
-            name = match[1]
-            writes = list(re.finditer(rf"(?<![\w$.]){re.escape(name)}\s*=(?!=|>)|\bfunction\s+{re.escape(name)}\s*\(", masked))
-            if len(writes) == 1:
-                helpers[name] = _lexical_scope_at(scripts, match.start())
-
-    def helper_visible(name: str, offset: int) -> bool:
-        lo, hi = helpers[name]
-        if not lo <= offset < hi:
-            return False
-        # A parameter may shadow a canonical helper within a nested callback.
-        for signature in re.finditer(r"(?:(?:function(?:\s+[\w$]+)?|catch)\s*\(([^()]*)\)|\(([^()]*)\)\s*=>)\s*\{", masked):
-            opening = signature.end() - 1
-            if opening < offset < braces.get(opening, -1):
-                if name in re.findall(ident, (signature[1] or signature[2] or "")):
-                    return False
-        arrow_parameter = re.compile(rf"(?<![\w$])(\([^(){{}};]*\)|{ident})\s*=>\s*(?!\{{)")
-        for arrow in arrow_parameter.finditer(masked, lo, offset):
-            if name in re.findall(ident, arrow[1]) and ";" not in masked[arrow.end():offset]:
-                return False
-        return True
-
-    def callback(offset: int, seen: frozenset[str] = frozenset()) -> tuple[str, str] | None:
-        tail = scripts[offset:]
-        head = re.match(rf"\s*(?:function(?:\s+{ident})?\s*\(([^()]*)\)|\(([^()]*)\)\s*=>|({ident})\s*=>)\s*", tail)
-        if head:
-            body_start = offset + head.end()
-            params = head[1] or head[2] or head[3] or ""
-            param = params.strip() if re.fullmatch(ident, params.strip()) else ""
-            if body_start < len(masked) and masked[body_start] == "{":
-                end = braces.get(body_start)
-                if end is not None and masked[body_start + 1:end].strip():
-                    return param, scripts[body_start + 1:end]
-            elif "=>" in head[0]:
-                end = re.search(r"[;\n]", masked[body_start:])
-                body = scripts[body_start:body_start + end.start()] if end else scripts[body_start:]
-                if _mask_javascript_literals(body).strip(" ),\t\r\n"):
-                    return param, body
-            return None
-        name_match = re.match(rf"\s*({ident})\s*(?=[,);]|$)", tail)
-        if not name_match or name_match[1] in seen:
-            return None
-        name = name_match[1]
-        declaration = re.search(rf"\bfunction\s+{re.escape(name)}\s*\(", masked)
-        if declaration:
-            return callback(declaration.start(), seen | {name})
-        declaration = re.search(rf"\bconst\s+{re.escape(name)}\s*=", masked)
-        return callback(declaration.end(), seen | {name}) if declaration else None
-
-    receiver = r"document(?:\.getElementById\(\s*['\"][^'\"]+['\"]\s*\))?"
-    if helpers:
-        receiver += r"|(?:" + "|".join(map(re.escape, helpers)) + r")\(\s*['\"][^'\"]+['\"]\s*\)"
-    binding = re.compile(
-        r"(?<![\w$.])(?P<receiver>" + receiver + r")\s*\.\s*(?:"
-        r"addEventListener\(\s*['\"](?P<event>click|change|input|submit|reset|cancel|keydown|keyup)['\"]\s*,"
-        r"|on(?P<property>click|change|input|submit|reset|cancel|keydown|keyup)\s*=)"
-    )
-    found: set[str] = set()
-
-    def add_node(index: int, event: str) -> None:
-        tag, attrs, _parent, inert = parser.nodes[index]
-        if inert:
-            return
-        if event in {"change", "input"} and tag not in {"input", "select", "textarea"}:
-            return
-        if event in {"submit", "reset"} and tag != "form":
-            return
-        if attrs.get("data-action"):
-            found.add(attrs["data-action"].upper())
-        if event != "submit" or tag != "form":
-            return
-        for child, (child_tag, child_attrs, parent, child_inert) in enumerate(parser.nodes):
-            if child_inert or not child_attrs.get("data-action"):
-                continue
-            control_type = (child_attrs.get("type") or ("submit" if child_tag == "button" else "text")).lower()
-            if child_tag not in {"button", "input"} or control_type not in {"submit", "image"}:
-                continue
-            if child_attrs.get("form"):
-                owner = targets.get(child_attrs["form"])
-            else:
-                while parent is not None and parser.nodes[parent][0] != "form":
-                    parent = parser.nodes[parent][2]
-                owner = parent
-            if owner == index:
-                found.add(child_attrs["data-action"].upper())
-
-    for match in binding.finditer(scripts):
-        if masked[match.start():match.start() + 1] != scripts[match.start():match.start() + 1]:
-            continue  # A commented/stringified listener is not executable evidence.
-        received = match["receiver"]
-        helper = received.split("(", 1)[0]
-        if helper in helpers and not helper_visible(helper, match.start()):
-            continue
-        bound = callback(match.end())
-        if bound is None:
-            continue
-        event = match["event"] or match["property"]
-        id_match = re.search(r"\(\s*['\"]([^'\"]+)['\"]\s*\)", received)
-        target = targets.get(id_match[1]) if id_match else None
-        if id_match and target is None:
-            continue
-        if target is not None:
-            add_node(target, event)
-        # A delegated ID branch is evidence only for a receiver-derived target,
-        # within this listener and inside its actual DOM container.
-        param, body = bound
-        if not param or event != "click":
-            continue
-        body_masked = _mask_javascript_literals(body)
-        aliases = [(re.escape(param) + r"\.target", "")]
-        aliases.extend((re.escape(m[1]), m[2]) for m in re.finditer(
-            rf"\b(?:const|let|var)\s+({ident})\s*=\s*{re.escape(param)}\.target\.closest\(\s*['\"]([a-z]+)['\"]\s*\)", body
-        ) if body_masked[m.start():m.start() + 1] == body[m.start():m.start() + 1])
-        for alias, tag_filter in aliases:
-            for branch in re.finditer(rf"(?<![\w$.]){alias}\.id\s*={{2,3}}\s*['\"]([^'\"]+)['\"]", body):
-                if body_masked[branch.start():branch.start() + 1] != body[branch.start():branch.start() + 1]:
-                    continue
-                child = targets.get(branch[1])
-                if child is None or (tag_filter and parser.nodes[child][0] != tag_filter):
-                    continue
-                parent = child
-                while parent is not None and parent != target:
-                    parent = parser.nodes[parent][2]
-                if target is None or parent == target:
-                    add_node(child, event)
-    return found
 
 
 def _unreachable_hidden_surfaces(tag_source: str, scripts: str) -> list[str]:
@@ -2893,10 +2685,45 @@ class PrototypeChecks:
         region_testids = [item for item in testids if item.lower().startswith("region-")]
         self.prototype_acceptance_refs.update(item.upper() for item in acceptance_refs)
         self.prototype_acceptance_by_path[path.resolve()] = {item.upper() for item in acceptance_refs}
-        if not page_testids:
-            self.add("BLOCK" if actions or level in {"L2", "L3", "L4"} else "GAP", "PROTO-NO-PAGE-ANCHOR", path, "no page-* data-testid root was found")
-        static_anchors = _StaticAnchorParser()
+        static_anchors = PrototypeMarkup()
         static_anchors.feed(raw)
+        static_anchors.close()
+        # A named native page is navigable for exploration. Machine handoff
+        # still requires stable anchors; keep missing conventions visible.
+        native_preview = (
+            getattr(self, "standalone_preview", False) and len(static_anchors.main_views) == 1
+            and re.fullmatch(r"[\w.-]+", static_anchors.main_views[0]) is not None
+            and not page_testids and not unstable_action_values and not fragments
+        )
+        forwarded = ""
+        static = False
+        if getattr(self, "static_report", None):
+            controls = sorted(static_anchors.interactive_tags)
+            nonempty = bool(re.search(r"<[a-z]", visible_source, re.I) and _ReportText(raw).content)
+            static = nonempty and not (controls or actions or unstable_action_values or fragments)
+            missing = _missing_report_source(self.static_report)
+            self.metrics["static_report"] = dict(source=self.static_report, via="--static-report",
+                                                 applied=static and not missing, file=str(path), controls=controls)
+            if missing:
+                self.add("BLOCK", "GATE-NOT-FILE", path,
+                         "--static-report 的用途依据文件不存在或不是普通文件。请按当前工作目录核对路径，或注明实际约定条款。",
+                         self.static_report,
+                         message_en="No file found for --static-report. Check the path from the working directory or cite the actual delivery clause.")
+            if not static:
+                self.add("BLOCK", "PROTO-STATIC-CONFLICT", path,
+                         "静态用途与文件不符，请按标注核对内容。含交互或脚本时去掉 --static-report 再查。",
+                         ", ".join(controls) or ("no report text" if not nonempty else "dynamic markup"),
+                         message_en="Verify report text. Check controls, links, redirects or scripts without --static-report.")
+        if not page_testids and not static:
+            forwarded = _forwarded_page(static_anchors) if (
+                getattr(self, "prototype_auto_level", False) and not actions and not unstable_action_values
+            ) else ""
+            if forwarded:
+                self.add("GAP", "PROTO-FORWARDED-PAGE-UNCHECKED", path,
+                         f"入口含跳转，未检查目标页 {forwarded}。请将该页面作为原型输入另行检查。", forwarded,
+                         message_en=f"Forwarding entry only. Check the unvisited page {forwarded} as a separate prototype.")
+            else:
+                self.add("BLOCK" if not native_preview and (actions or level in {"L2", "L3", "L4"}) else "GAP", "PROTO-NO-PAGE-ANCHOR", path, "no page-* data-testid root was found")
         for duplicate in sorted(item for item, count in Counter(static_anchors.testids).items() if count > 1 and item.lower().startswith("page-")):
             self.add("BLOCK", "PROTO-DUPLICATE-PAGE", path, "page data-testid must be unique", duplicate)
         for duplicate in sorted(item for item, count in Counter(static_anchors.testids).items() if count > 1 and item.lower().startswith("region-")):
@@ -2906,7 +2733,7 @@ class PrototypeChecks:
                 # UIACT-* marks pure interface actions (tab switches, expand/collapse);
                 # they stay exempt from business AC binding but keep handler checks.
                 if not re.fullmatch(r"(?:ACT|UIACT)-[A-Z0-9-]+", action, re.I):
-                    self.add("BLOCK", "PROTO-UNSTABLE-ACTION", path, "data-action must bind a stable ACT-* or UIACT-* ID", action)
+                    self.add("GAP" if native_preview else "BLOCK", "PROTO-UNSTABLE-ACTION", path, "data-action must bind a stable ACT-* or UIACT-* ID", action)
                 if action.upper().startswith("ACT-REVIEW-") and re.search(r"review-mode|region-REVIEW|评审抽屉|评审模式", raw, re.I):
                     self.add(
                         "BLOCK", "PROTO-REVIEW-UIACTION-NAMESPACE", path,
@@ -2958,29 +2785,28 @@ class PrototypeChecks:
                     "L3/L4 复合页、组装器、门户或多视图原型至少需要一个稳定 REG-* 区域锚点",
                     affected_consumers=("product", "ux", "frontend", "qa", "coding_agent"),
                 )
-        if not actions and not unstable_action_values:
+        if not static and not actions and not unstable_action_values and not forwarded:
             self.add("GAP", "PROTO-NO-ACTIONS", path, "no data-action controls were found; confirm this is intentionally static")
 
-        script_blocks = []
         module_script = False
         local_dependencies: set[str] = set()
-        for attrs, body in re.findall(r"<script\b([^>]*)>(.*?)</script>", raw, re.I | re.S):
-            type_match = re.search(r"\btype\s*=\s*['\"]([^'\"]+)['\"]", attrs, re.I)
-            script_type = type_match.group(1).lower() if type_match else "text/javascript"
-            if script_type in {"text/javascript", "application/javascript", "module"}:
-                src_match = re.search(r"\bsrc\s*=\s*['\"]([^'\"]+)['\"]", attrs, re.I)
-                if src_match:
-                    dependency = self._prototype_dependency(path, src_match.group(1), "JavaScript")
-                    if dependency is not None:
-                        try:
-                            script_blocks.append(self.read(dependency))
-                            local_dependencies.add(str(dependency.resolve()))
-                        except (OSError, UnicodeError) as exc:
-                            self.add("BLOCK", "PROTO-DEPENDENCY-READ", path, f"本地 JavaScript 依赖无法读取：{exc}", src_match.group(1))
-                else:
-                    script_blocks.append(body)
-                module_script = module_script or script_type == "module"
-        scripts = "\n".join(script_blocks)
+        sources = []
+        for src, body, script_type, line in static_anchors.scripts:
+            origin = path
+            if src is not None:
+                dependency = self._prototype_dependency(path, src, "JavaScript")
+                if dependency is None:
+                    continue
+                try:
+                    body = self.read(dependency)
+                    local_dependencies.add(str(dependency.resolve()))
+                    origin, line = dependency, 1
+                except (OSError, UnicodeError) as exc:
+                    self.add("BLOCK", "PROTO-DEPENDENCY-READ", path, f"本地 JavaScript 依赖无法读取：{exc}", src)
+                    continue
+            sources.append((str(origin), line, body))
+            module_script = module_script or script_type == "module"
+        scripts = "\n".join(code for _, _, code in sources)
         for factory in re.finditer(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)", scripts, re.I):
             if "metric" not in factory.group(1).casefold():
                 continue
@@ -3760,8 +3586,25 @@ class PrototypeChecks:
                         ", ".join(missing_lenses),
                         affected_consumers=("product", "frontend", "backend", "qa", "coding_agent"),
                     )
-        handler_actions = _handler_actions(scripts)
-        dynamic_anchor_actions = set(extract_dynamic_anchor_actions(scripts))
+        script_inventory = script_action_inventory(sources)
+        inline_code = []
+        id_bound_actions = _id_bound_actions(raw, [code for _, _, code in sources], inline_code=inline_code) if actions else set()
+        handler_actions = set(script_inventory.handlers) | id_bound_actions
+        dynamic_anchor_actions = script_inventory.anchors
+        candidates = script_inventory.candidates
+        unsafe_runtime_assignments = script_inventory.unsafe
+        resolved = ({item.upper() for item in actions} | dynamic_anchor_actions | self.runtime_verified_actions)
+        pending_actions = sorted(candidates.keys() - resolved)
+        for action in pending_actions:
+            candidate = candidates[action]
+            location = f"{candidate['source']}:{candidate['line']}"
+            self.add(
+                "GAP", "PROTO-DYNAMIC-DECLARATIONS", path,
+                f"{action} 出现在动态入口映射 {location}。尚未验证当前角色、单据和状态能否生成入口，请从实际页面打开核对。",
+                action, related_refs=(location,),
+                message_en=f"{action} appears in a dynamic action map at {location}. Verify the real entry for the relevant user, object and state.",
+                affected_consumers=("product", "frontend", "qa", "coding_agent"),
+            )
         for placeholder in unstable_action_values:
             related = tuple(sorted(dynamic_anchor_actions or handler_actions)[:50])
             self.add(
@@ -3770,7 +3613,7 @@ class PrototypeChecks:
                 str(placeholder),
                 related_refs=related,
             )
-        orphan_handler_actions = sorted(handler_actions - {item.upper() for item in actions} - dynamic_anchor_actions - getattr(self, 'runtime_verified_actions', set()))
+        orphan_handler_actions = sorted(handler_actions - resolved - candidates.keys())
         for action in orphan_handler_actions:
             self.add(
                 "BLOCK", "PROTO-ORPHAN-HANDLER", path,
@@ -3802,7 +3645,6 @@ class PrototypeChecks:
                 affected_consumers=("frontend", "qa", "coding_agent"),
                 related_refs=tuple(item.upper() for item in script_action_candidates[:50]),
             )
-        _literal_runtime_actions, unsafe_runtime_assignments = inspect_runtime_action_assignments(scripts)
         if level in {"L2", "L3", "L4"} and unsafe_runtime_assignments:
             self.add(
                 "BLOCK", "PROTO-RUNTIME-ACTION-RETROFIT", path,
@@ -3840,24 +3682,13 @@ class PrototypeChecks:
             duplicates = sorted(name for name, count in Counter(function_names).items() if count > 1)
             for name in duplicates[:10]:
                 self.add("BLOCK", "PROTO-DUPLICATE-FUNCTION", path, "duplicate function declaration indicates stacked prototype overrides", name)
-        inline_action_tags = {
-            action
-            for tag in re.findall(r"<[^>]+\bdata-action\s*=\s*['\"][^'\"]+['\"][^>]*>", raw, re.I | re.S)
-            for action in re.findall(r"\bdata-action\s*=\s*['\"]([^'\"]+)['\"]", tag, re.I)
-            if re.search(r"\bonclick\s*=", tag, re.I)
-        }
         has_listener = bool(re.search(r"addEventListener\s*\(\s*['\"](?:click|change|submit|input)['\"]", scripts, re.I))
         reads_action = bool(re.search(r"dataset\.action|getAttribute\s*\(\s*['\"]data-action['\"]|closest\s*\(\s*['\"]\[data-action\]", scripts, re.I))
-        recognized_handlers = set(extract_handler_actions(scripts))
-        id_bound_actions = _id_bound_actions(raw, scripts)
+        dispatch_keys = script_inventory.dispatch_keys
         for action in actions:
-            dispatch_evidence = action.upper() in recognized_handlers or bool(re.search(
-                rf"(?:case\s+['\"]{re.escape(action)}['\"]|(?:action|actionId)\s*===?\s*['\"]{re.escape(action)}['\"]|['\"]{re.escape(action)}['\"]\s*:|\.set\s*\(\s*['\"]{re.escape(action)}['\"]|\[\s*['\"]{re.escape(action)}['\"]\s*\]\s*=)",
-                scripts,
-                re.I,
-            ))
-            if action not in inline_action_tags and action.upper() not in id_bound_actions and not (has_listener and reads_action and dispatch_evidence):
-                self.add("BLOCK", "PROTO-UNHANDLED-ACTION", path, "no static event-handler evidence for data-action", action)
+            dispatch_evidence = action.upper() in script_inventory.handlers or action.upper() in dispatch_keys
+            if action.upper() not in id_bound_actions and not (has_listener and reads_action and dispatch_evidence):
+                self.add("BLOCK", "PROTO-UNHANDLED-ACTION", path, "no static event-handler evidence for data-action; browser behavior not checked", action)
 
         # A domain result can be a correctly filtered/read record; ACT-* and
         # legacy L2-L4 do not imply a write. Only the current, schema-checked
@@ -3877,12 +3708,13 @@ class PrototypeChecks:
         ] if validated_workspace else []
         write_refs = tuple(str(item["coverage_id"]) for item in write_obligations)
         write_sources = tuple(sorted({str(ref) for item in write_obligations for ref in item.get("source_refs", [])}))
+        result_code = "\n".join([scripts, *map(_mask_javascript_literals, inline_code)])
         durable_result = bool(re.search(
             r"\.(?:textContent|innerHTML|value)\s*=|insertAdjacentHTML|appendChild|replaceChildren|classList\.(?:add|remove|toggle)|setAttribute\s*\(|\b(?:render|navigate|showModal)\w*\s*\(|location\.(?:href|assign)|history\.pushState",
-            scripts,
+            result_code,
             re.I,
         ))
-        transient_result = bool(re.search(r"\b(?:alert|toast|notify)\s*\(", scripts, re.I))
+        transient_result = bool(re.search(r"\b(?:alert|toast|notify)\s*\(", result_code, re.I))
         if actions and not durable_result and not transient_result:
             self.add("BLOCK", "PROTO-NO-VISIBLE-RESULT", path, "actions have no static visible-result mechanism")
         elif actions and transient_result and not durable_result:
@@ -3893,7 +3725,7 @@ class PrototypeChecks:
         state_result = bool(re.search(
             r"setAttribute\s*\(\s*['\"]data-state|dataset\.state\s*=(?!=)|"
             r"\b(?:globalState|state|entities)\b(?:\s*\.[\w$]+|\s*\[[^\]\n]+\])+\s*(?:=(?!=)|\+=|-=|\+\+|--)|\btransition\s*\(",
-            scripts,
+            result_code,
             re.I,
         ))
         if write_obligations and not state_result:
@@ -3941,6 +3773,9 @@ class PrototypeChecks:
             else:
                 self.add("BLOCK", "PROTO-CSS-" + css_finding["kind"].upper(), path, css_finding["detail"], css_finding["selector"])
 
+        if inline_code:
+            # Attribute handlers are function bodies. Parse without executing them.
+            scripts += "\n" + "\n".join(";(function(event){\n" + c + "\n});" for c in inline_code)
         if scripts.strip():
             node = shutil.which("node")
             if node:
@@ -3966,6 +3801,11 @@ class PrototypeChecks:
                 self.add("BLOCK", "PROTO-JS-DELIMITERS", path, "JavaScript has unbalanced delimiters")
             else:
                 self.add("GAP", "PROTO-JS-CHECK-LIMITED", path, "Node.js is unavailable; only delimiter syntax was checked")
+        self.metrics.setdefault("prototype_scope_by_path", {})[str(path)] = {
+            "local_dependencies_read": sorted(local_dependencies),
+            "linked_pages_not_followed": sorted(static_anchors.links),
+            "unverified_action_maps": [candidates[item] for item in pending_actions],
+        }
         self.metrics.update({
             "prototype_pages": len(page_testids),
             "prototype_regions": len(region_testids),
@@ -3999,16 +3839,21 @@ class PrototypeChecks:
             self.add("BLOCK", "ACCEPTANCE-PARSE", path, error or "验收记录无效")
             return set(), False, False
         self.acceptance_documents[path.resolve()] = document
-        bound = "baseline_hash" in document
-        issues = validate_acceptance_document(document, path, baseline if bound else None)
-        if bound and baseline is None:
+        unchecked_pairs = []
+        issues = validate_acceptance_document(document, path, baseline, unchecked_pairs=unchecked_pairs,
+                                              registers=self.acceptance_registers, read_baseline=self.read)
+        if "baseline_hash" in document and baseline is None:
             self.add("BLOCK", "ACCEPTANCE-BASELINE-MISSING", path,
                      "验收记录指定了规格摘要。请一并传入 --prd 比对本次规格，再使用该记录的结论。")
             return set(), False, False
         for issue in issues:
             self.add("BLOCK", issue["code"], path, issue["message"], issue["ref"])
+        if unchecked_pairs:
+            self.metrics.setdefault("acceptance_unchecked_pairs", {})[str(path)] = unchecked_pairs
         if issues:
             return set(), False, False
+        if baseline is None:
+            self.metrics.setdefault("acceptance_unbound_runs", []).append(document["run_id"])
         outcomes = acceptance_results(document)
         evidenced = outcomes["passed_acs"]
         browser_environment, _integration = execution_environment(document)

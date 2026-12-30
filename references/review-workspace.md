@@ -55,7 +55,7 @@ python scripts/ai_delivery_spec_cli.py gate --profile prototype --prototype revi
 
 `init` 从已验证样例拆出可编辑的 PRD、页面/说明、样式、运行脚本和 manifest，`EDITING.md` 给编辑位置。它仍是设备维修教学业务，须替换成项目事实；不是空白项目过检证明。`build` 只拼接本地片段、绑定真实 PRD 的规范文本 hash、清空旧验证结论，输出离线单 HTML；不生成业务政策、不代替 gate/浏览器。大文件分块编辑后构建，避免单次输出截断；不能先写巨型 manifest 再缩业务来迁就它。
 
-### 呈现方式与实际证据（5.5.6 内测）
+### 呈现方式与实际证据
 
 `init --presentation-mode contextual` 会生成默认用户态、右侧就近说明及图示放大的真实布局；`tabs` 保留旧起点。R0、R1 均可选择。`build` 仍只装配，不能把任意旧 HTML 自动改成抽屉，也不能补写缺失业务。仅修改 manifest 的模式而保留三页签导航会被拒绝。现有项目可直接维护实际 HTML 与同源数据，不要求为迁就工具重建业务。
 

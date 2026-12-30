@@ -140,6 +140,8 @@
     "verification": {
       "type": "object",
       "required": ["acceptance_refs", "regression_refs", "evidence_refs", "result"],
+      "if": { "properties": { "result": { "const": "passed" } } },
+      "then": { "properties": { "evidence_refs": { "minItems": 1, "items": { "$ref": "#/$defs/declaredText" } } } },
       "properties": {
         "acceptance_refs": { "type": "array", "items": { "type": "string" } },
         "regression_refs": { "type": "array", "items": { "type": "string" } },
@@ -161,9 +163,30 @@
     {
       "if": { "properties": { "schema_version": { "const": "5.1.0" } } },
       "then": { "required": ["request", "diff", "approvals", "synchronization", "audit_log"] }
+    },
+    {
+      "if": { "properties": { "status": { "$ref": "#/$defs/decided" } } },
+      "then": {
+        "properties": {
+          "impacts": {
+            "properties": {
+              "data_migration": {
+                "if": { "properties": { "required": { "const": false } } },
+                "then": { "required": ["decision_ref"], "properties": { "decision_ref": { "$ref": "#/$defs/declaredText" } } }
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
+    "decided": { "enum": ["approved", "synchronized", "verified", "baselined", "implemented", "released"] },
+    "declaredText": {
+      "type": "string",
+      "pattern": "\\S",
+      "not": { "enum": ["待确认", "待定", "待补", "无", "unknown", "pending", "not_applicable", "n/a", "TBD"] }
+    },
     "impactList": {
       "type": "array",
       "items": {

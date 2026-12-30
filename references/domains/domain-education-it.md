@@ -29,6 +29,7 @@ This module is distilled from multi-year higher-education informationization mat
 - UI / Mobile Patterns
 - Policy / Privacy Constraints
 - Domain Test Scenarios
+- Cross-Domain Requirement Patterns
 - Evaluation Profile
 - Acceptance Checklist
 
@@ -43,14 +44,18 @@ This module is distilled from multi-year higher-education informationization mat
 - AI must not decide automatically: student disciplinary action, scholarship/aid final result, psychological crisis classification, final grades, graduation eligibility, teacher performance conclusion, official evaluation result, or any legally/accountably binding school decision.
 - Representative system families to abstract from: academic affairs suites such as training-plan, course, scheduling, selection, exam, score, graduation-audit, and textbook management; learning/teaching platforms with course resources, classroom interaction, homework, analytics, and AI classroom signals; student-affairs platforms covering one-stop community, counselor workbench, aid/award/sanction/dorm/safety/employment; research management platforms covering project, fund, contract, output, IP, ethics/integrity, and achievement transformation; university data platforms covering standards, master data, indicators, reports, and dashboards.
 
-### Current Baseline and Change Watch (verified 2026-08-29)
+### Current Baseline and Change Watch
+
+本次重点核对日期为 2026-12-20。各来源的核对范围及日期见 `domain-sources.yaml`。下列交付示例用假设数据演示可选规则，实际取舍回填项目原稿。
 
 | Evidence class | Current signal | Requirement effect |
 |---|---|---|
-| binding_baseline | `KS-EDU-AI-PLUS-2026` adds an all-stage “AI+education” policy baseline; existing education data and classification rules still apply | every AI education PRD must state learner/teacher value, age/stage, human responsibility, data/content/model safety and evidence; the action plan is not a universal feature checklist |
-| design_guidance | `KS-EDU-AI-GUIDANCE-2025`, `KS-EDU-UNESCO-AI-COMP-2026` | design age-appropriate student use and progressive teacher competency, while keeping institutional/local rules authoritative |
-| product_pattern | `KS-EDU-DIGITAL-CASES-2026` and the National Smart Education Platform 2.0 AI direction | compare platform, classroom, teacher-support, inclusion and governance patterns; verify transferability before adoption |
-| change_watch | no national primary source was found for the exact term “AI education three-entry strategy / AI教育三进战略” | treat that phrase as `UNK` until the issuer and document are supplied; do not present it as an active national mandate |
+| binding_baseline | `KS-EDU-STUDENT-41` 第 2、13、18 条 | 普通高等学历教育范围内，考核与成绩评定方式、不合格课程能否补考或重修由学校规定。成绩须真实完整记载、出具，补考或重修取得的成绩应标注。培训平台另查适用依据。 |
+| binding_baseline | `KS-EDU-AI-PLUS-2026` 第（二）（八）（十六）项 | 高校课程、智能评卷和安全治理属政策方向。核实学段、当地实施办法及学校授权后，再定哪些环节可以自动执行。 |
+| design_guidance | `KS-EDU-DIGITAL-CAMPUS`、`KS-EDU-UNESCO-AI-COMP-2026` | 规划校园服务时对照实际业务与评价改进。培训教师可按获取、深化、创造分层，用真实教学任务核查能力迁移。 |
+| design_guidance | `KS-EDU-AI-GUIDANCE-2025` | 报道可定位中小学、职业院校及教师相关指引。引用细则时查对应原件，避免跨学段套用。 |
+| product_pattern | `KS-EDU-DIGITAL-CASES-2026` | 先对照师资、设备和学生群体，再选可迁移的课堂做法。智慧教育平台 2.0 属历史发布信息。 |
+| change_watch | “AI 教育三进战略” | 遇到这一提法时核对发文机构、原文与适用范围。没有依据时保留为待核说法。 |
 
 ### AI Transformation Horizon
 
@@ -314,7 +319,19 @@ Common categories:
 
 **课程选课**（排课、选课、退课、课程、course、registration）：课程、班级和一次开课不是同一对象，核对容量、冲突和取消后的结果。
 
-**补考重修**（补考、缓考、重修、retake、resit、补考成绩、重修成绩、retake grade、retake score、resit grade、resit score）：资格、次数、成绩取舍和生效范围以项目决定为准，不能自行采用最高分或最新分。
+**补考重修**（补考、缓考、重修、retake、resit、补考成绩、重修成绩、retake grade、retake score、resit grade、resit score）需按适用规定、校规和有效的项目决定核对资格、次数、成绩取舍和生效范围，不能自行采用最高分或最新分。
+
+### 补考成绩怎样进入毕业审核
+
+**从错判追问。** 拿一笔“补考通过却仍缺学分”的记录，请教务处对照培养方案、课程认定和成绩单。是成绩没正式发布、课程对应错了，还是**毕业审核**没收到更正？若只有最后一步漏读，先修复同步，不改考试规则。再问补考后原成绩如何展示、学分能得几次，绩点和奖学金是否各有规定。
+
+**按同一笔交接。** 假设本校该届方案规定原考或补考达到 60 分就满足这门课的要求，只计一次 2 学分。原考 58 分，老师在补考名单录入 60 分并暂存，此时仍缺 2 学分。教务按校规发布后，学生重开成绩单能见原考 58 和标注为补考的 60，审核员核对这项要求新增 2 学分。此例未决定绩点算法或整体毕业资格。
+
+**换条件做回归。** 只把补考分改成 59，正式发布也不增学分。另从已通过的一笔按授权更正至 59，复核同一学生、培养方案和课程要求。若成绩单已更正而毕业审核仍显示 2 学分，交教务追查该笔并重核，避免凭旧数放行。再次同步不得重复加减，已签发的毕业结论按校方复核程序处理。
+
+**复查效果。** 在可比的两次审核截止日，用已到同步期限、已发布补考成绩且应参加审核的学生与课程要求组合去重作分母。教务按原始记录和适用校规独立复算，比较改前改后漏认、误认各占多少，缺证待核单列。漏认下降但误认增加时，先查课程替代关系和重复给分。
+
+**其他流程与交接结果**
 
 | Workflow | Actors | Trigger | State Change | Success Result |
 |---|---|---|---|---|
@@ -363,7 +380,7 @@ Common categories:
 - professional/OBE cockpit: goal tree -> task/evidence -> support matrix -> achievement result -> improvement item -> review closure;
 - smart classroom: media/evidence preview, rubric scoring, AI suggestion side panel, human review button, appeal/history timeline;
 - research management: call/project list, PI desk, fund ledger, output registry, integrity review, transformation/award evidence, dashboard drilldown;
-- required testids: `nav-academic-affairs`, `nav-student-affairs`, `nav-research-management`, `nav-teaching-quality`, `nav-program-construction`, `nav-data-governance`, `tbl-course-selection`, `btn-submit-service`, `btn-return-case`, `btn-release-score`, `btn-calculate-achievement`, `btn-review-classroom-eval`, `btn-submit-research-project`, `badge-data-freshness`;
+- optional test identifier examples for existing automation: `nav-academic-affairs`, `nav-student-affairs`, `nav-research-management`, `nav-teaching-quality`, `nav-program-construction`, `nav-data-governance`, `tbl-course-selection`, `btn-submit-service`, `btn-return-case`, `btn-release-score`, `btn-calculate-achievement`, `btn-review-classroom-eval`, `btn-submit-research-project`, `badge-data-freshness`;
 - role switch requirements: school leader, academic affairs, student affairs, research office, counselor, teacher, researcher/PI, student, quality office, data center/admin paths must be independently demoable when in scope.
 
 ## Policy / Privacy Constraints
@@ -372,6 +389,7 @@ Common categories:
 
 **学生数据**（未成年人、教育数据、学生隐私、education data）：学生、教师、家长和管理人员的可见与可改范围分别核对，语言不决定适用法域。
 
+- `KS-EDU-DATA-MANAGEMENT` 第 2、3 条针对教育部机关和经法律法规授权具有行政职能的直属事业单位履职取得的数据。高校自有数据能否共享，须另核本校权限、用途和所适用规定。
 - KS-EDU-CLASSIFICATION-0661 (JY/T 0661—2025, effective 2026-02-18) applies to the stated education-data scope; it excludes state-secret data and directs health and other sector data to their applicable industry requirements. A campus location does not make every dataset ordinary education data.
 - Distinguish authorized automatic practice feedback/objective scoring from official grades, credit, graduation or disciplinary decisions. The latter retain institutional authority and required review; do not add per-answer human approval to an already authorized low-risk exercise.
 
@@ -439,6 +457,6 @@ Mocked matrices and simulated reviewers cannot satisfy expert review or audit.
 - [ ] Sensitive student and classroom data are masked, scoped, retained, and audited.
 - [ ] Research fund, contract, IP, ethics/integrity, and confidential output data are scoped, versioned, retained, and audited.
 - [ ] Professional construction, accreditation, and audit-evaluation evidence maps target -> task -> indicator -> owner -> evidence -> improvement.
-- [ ] AI outputs show source/freshness/confidence and cannot finalize high-stakes educational decisions.
+- [ ] AI outputs show sources, freshness and uncertainty and cannot finalize high-stakes educational decisions.
 - [ ] Mobile/student/teacher/counselor paths include weak-network, notification, and permission behavior where in scope.
 - [ ] Every dashboard/report metric has caliber, source, dimension, owner, version, and acceptance evidence.

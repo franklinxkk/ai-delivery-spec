@@ -6,12 +6,19 @@ import shlex
 import sys
 
 
+QUERY_TRUTH_HELP = (
+    "退出码 0 只表示已写出切片。先看 closure.status，partial 时按 closure.gaps 查缺口。"
+    "即使为 complete，closure.unverified_external_refs 仍需查原件。"
+)
+
+
 def validation_environment() -> dict[str, str]:
     """Keep local tool discovery, system libraries and temporary storage available to validators."""
     names = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
              "LC_CTYPE", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
     env = {name: os.environ[name] for name in names if name in os.environ}
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
 

@@ -36,7 +36,10 @@
       "terms": [
         [
           "双重预防机制",
-          ["双重预防", "dual prevention"],
+          [
+            "双重预防",
+            "dual prevention"
+          ],
           "Core Workflows",
           "定位风险分级管控及隐患排查治理流程，项目适用规定另行核实。"
         ],
@@ -251,6 +254,15 @@
           ],
           "State Machines",
           "区分企业级聚合提示与单条预警事件，按对象标识关联并说明去重、统计范围及处置入口；列表汇总不代替单条事件的证据和状态。"
+        ],
+        [
+          "换车订单",
+          [
+            "临时换车",
+            "网络货运换车"
+          ],
+          "Core Workflows",
+          "换车后核对实际承运与资质、单据及交付结果。"
         ]
       ],
       "domain_id": "traffic",
@@ -271,7 +283,10 @@
       "terms": [
         [
           "线索分配",
-          ["LeadAssigned", "lead assigned"],
+          [
+            "LeadAssigned",
+            "lead assigned"
+          ],
           "Domain Events",
           "定位线索归属人与分配事件。"
         ],
@@ -362,6 +377,15 @@
           ],
           "Aggregates and Entities",
           "合并客户前确定身份依据与关联数据归属，名称相同不等于同一客户。"
+        ],
+        [
+          "重复线索",
+          [
+            "同一客户两次询价",
+            "重复联系"
+          ],
+          "Core Workflows",
+          "辨别客户相同、需求相同与漏跟进。"
         ]
       ],
       "domain_id": "crm",
@@ -477,6 +501,15 @@
           ],
           "Policy / Privacy Constraints",
           "学生、教师、家长和管理人员的可见与可改范围分别核对，语言不决定适用法域。"
+        ],
+        [
+          "毕业审核",
+          [
+            "毕业资格",
+            "补考生效"
+          ],
+          "Core Workflows",
+          "成绩记载和本次毕业判定分别找依据。"
         ]
       ],
       "domain_id": "education-it",
@@ -553,7 +586,10 @@
         ],
         [
           "公文流转",
-          ["official document issue", "official document workspace"],
+          [
+            "official document issue",
+            "official document workspace"
+          ],
           "Core Workflows",
           "发文路径可用于核对起草、签发、分发和归档。"
         ],
@@ -605,6 +641,15 @@
           ],
           "Content / Knowledge Assets",
           "归档对象、正式版本、保管和更正需要可追溯，不能只用文件名判断权威。"
+        ],
+        [
+          "会签通过",
+          [
+            "会签付款",
+            "报销到账"
+          ],
+          "Core Workflows",
+          "查最后一份意见和实际支付回执。"
         ]
       ],
       "domain_id": "oa",
@@ -703,6 +748,15 @@
           ],
           "Policy / Privacy Constraints",
           "读取、导出、共享和代理访问须继承患者数据权限及用途边界。"
+        ],
+        [
+          "项目映射",
+          [
+            "标本类型",
+            "葡萄糖"
+          ],
+          "Core Workflows",
+          "按标本、项目和适用范围核实结果能否用于本次就诊。"
         ]
       ],
       "domain_id": "medical-hospital-it",
@@ -840,13 +894,17 @@
         ],
         [
           "公共数据",
-          ["public data"],
+          [
+            "public data"
+          ],
           "Vocabulary",
           "登记、授权运营和披露分别核对主体及适用条件。"
         ],
         [
           "指标目录",
-          ["指标库"],
+          [
+            "指标库"
+          ],
           "Metric / Indicator Governance",
           "定位指标定义、单位、粒度和负责人。"
         ],
@@ -874,6 +932,15 @@
           ],
           "Content / Knowledge Assets",
           "训练、验证、测试与反馈样本分开，记录来源、授权、标注和评估污染边界。"
+        ],
+        [
+          "受控计算",
+          [
+            "可信数据空间",
+            "明细外发"
+          ],
+          "Core Workflows",
+          "登记、用途许可和结果外发分别核实。"
         ]
       ],
       "domain_id": "data-product",
@@ -896,19 +963,27 @@
       "terms": [
         [
           "合成内容",
-          ["synthetic content"],
+          [
+            "synthetic content"
+          ],
           "Policy / Privacy Constraints",
           "查到具体标识规则后核对法域、主体、版本和适用日期。"
         ],
         [
           "标注过渡期",
-          ["标识过渡期", "synthetic-content transition"],
+          [
+            "标识过渡期",
+            "synthetic-content transition"
+          ],
           "Policy / Privacy Constraints",
           "本条线索指向欧盟合成内容标识，适用时间需结合具体系统核实。"
         ],
         [
           "知识库问答",
-          ["grounded answer with citations", "知识问答"],
+          [
+            "grounded answer with citations",
+            "知识问答"
+          ],
           "Domain Test Scenarios",
           "查找回答如何引用有权限且时效明确的知识。"
         ],
@@ -1015,6 +1090,15 @@
           ],
           "Policy / Privacy Constraints",
           "模型可见工具不等于获准使用，调用应继承操作者与业务对象权限。"
+        ],
+        [
+          "派单助手",
+          [
+            "转错组",
+            "派单效果"
+          ],
+          "First-Principles Domain Lens",
+          "核实任务是否到达正确接收人。"
         ]
       ],
       "domain_id": "ai-native",
@@ -1075,7 +1159,9 @@
         ],
         [
           "知识库问答",
-          ["grounded Q&A"],
+          [
+            "grounded Q&A"
+          ],
           "AI Transformation Horizon",
           "查找媒体知识库问答中的引证、使用权和效果评估。"
         ],
@@ -1137,6 +1223,15 @@
           ],
           "Core Workflows",
           "查询需找到可播放的对应片段，并保留来源、时间码及访问权限；整段视频命中不能替代片段定位的验收。"
+        ],
+        [
+          "关阀画面",
+          [
+            "镜头动作",
+            "动作片段"
+          ],
+          "First-Principles Domain Lens",
+          "台词命中和画面证据分开判断。"
         ]
       ],
       "domain_id": "media-knowledge",

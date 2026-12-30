@@ -45,15 +45,22 @@ Use this replaceable domain module for 运管、交通监管、道路运输企�
 - AI may optimize: document extraction, certificate recognition, checklist matching, rule verification, risk hints, task generation, evidence completeness checks, training/course matching, rectification summary, management briefing, and customer migration analysis.
 - AI must not autonomously decide: punishment, license restriction, final major-hazard classification, final safety responsibility conclusion, forced service suspension, transport qualification revocation, or other binding regulated actions.
 
-### Current Baseline and Change Watch (verified 2026-08-29)
+### Current Baseline and Change Watch
 
 | Evidence class | Current signal | Requirement effect |
 |---|---|---|
-| binding_baseline | `KS-TRAFFIC-SAFETY-MANAGERS-2024`, `KS-TRAFFIC-PASSENGER-SAFETY-2023`, `KS-TRAFFIC-DANGEROUS-SAFETY-2025`, `KS-TRAFFIC-GOODS-STATION-2026`, existing 2025 inspection and 2026 practitioner/operation rules | resolve enterprise industry, regulated object, jurisdiction, effective date and local implementation before deriving checks, staffing, certificates, warnings or acceptance; keep passenger, freight-station and dangerous-goods applicability/document numbers separate |
-| product_pattern | `KS-TRAFFIC-SMART-PILOTS-2026` | learn regional coordination, infrastructure and scenario patterns; never infer that every transport product needs the same cockpit, data scope or integration |
-| change_watch | ministry/local rules, inspection-code practices and pilot outputs continue to evolve | re-verify before each regulated baseline; local procurement/news evidence cannot override national rules or customer source systems |
+| binding_baseline | 涉企行政检查 `KS-TRAFFIC-INSPECTION-2025` | 按监管业态、企业和属地补充清单定位检查项与依据。自动筛查得到线索，检查结论由有权人员作出。 |
+| design_guidance | 安全监督检查 `KS-TRAFFIC-INSPECTION-JT1482` | JT/T 1482-2023 为推荐性标准，适用对象为道路客运企业、道路危货运输企业和汽车客运站。普通货运企业另查适用依据。 |
+| product_pattern | 智慧交通标准化试点 `KS-TRAFFIC-SMART-PILOTS-2026` | 第二批国家标准化试点（智慧交通专项）通知可用于了解试点方案和效果跟踪。入选名单不能证明项目已见效。 |
+| change_watch | 规则、证照与属地实施进度 | 逐项核对适用地区、业务日、发布与施行日期。来源核对范围见目录各条，后文列举的标准族仅供查找。 |
 
-**驾驶员 63岁从业资格与4500千克普通货运例外** — Partial source review 2026-11-13: `KS-TRAFFIC-PRACTITIONERS-2026` (Ministry Order No. 4 of 2026, effective 2026-03-20) changes the age limits for the named practitioner roles from 60 to 63. Bind any eligibility rule to the exact role and effective version; Article 52 excludes drivers of ordinary freight vehicles of total mass 4,500 kg or below. Do not generalize this limit to every transport worker or silently rewrite historical eligibility results.
+**驾驶员 63岁从业资格与4500千克普通货运例外**　2026-03-20 起，经营性道路客货运输驾驶员、道路危险货物运输相关岗位和驾驶操作教练员等按对应条款核对“不超过63周岁”。查岗位、业务日、发证机关的有效证照及注销原因。年龄符合不能单独证明旧证已恢复，过渡办理查属地和发证结果，历史记录仍按当时依据解释。见 `KS-TRAFFIC-PRACTITIONERS-2026` 第9至12、14、32、52条及 `KS-TRAFFIC-TRAINING-2026`。
+
+**普通货运车辆总质量**　普通货运驾驶人员使用总质量不超过4500千克的普通货运车辆，不适用《道路运输从业人员管理规定》。货运经营条件中另列驾驶证、年龄和资格证，证件例外按各自条款判断。用这类车从事普通货运经营的经营许可证和车辆道路运输证例外见 `KS-TRAFFIC-GOODS-STATION-2026` 第6、15条。车辆总质量、核定载质量和本次实载分别取值。
+
+**两类人员与安全员配备**　经营客运企业拥有客运车辆达到20辆、经营危货企业自有危货车辆达到30辆，分别触发安全生产管理机构设置要求，低于各自门槛也要配备专职人员。另算专职人数，危货人数计算排除挂车，不能共用“今日出车数”。考核证明有效期内调动与业务领域变化分别核对变更、重考或加试。见 `KS-TRAFFIC-PASSENGER-SAFETY-2023` 第7条、`KS-TRAFFIC-DANGEROUS-SAFETY-2025` 第8条、`KS-TRAFFIC-SAFETY-MANAGERS-2024` 第15至18条。
+
+**危险化学品托运**　自2026-05-01起，适用《危险化学品安全法》的托运任务要分清托运人提供的危险货物托运清单、化学品安全技术说明书与承运业务运单。清单可用电子或纸质形式。已生成运单不能证明清单已交付。危险货物先核类别，再查相应人员资质、押运和车辆要求，勿将危险化学品条款套用全部货物。见 `KS-TRAFFIC-CHEMICAL-SAFETY-2025` 第66、68、69、82条及 `KS-TRAFFIC-DANGEROUS-2026` 第8条。
 
 ### AI Transformation Horizon
 
@@ -127,7 +134,7 @@ Traffic and road transport safety products start from accountable risk closure a
 
 | Aggregate | Owns | Notes |
 |---|---|---|
-| Enterprise | profile, industries, licenses, responsible persons, signer, district scope | authoritative master data; multi-industry license union |
+| Enterprise | profile, industries, licenses, responsible persons, signer, district scope | retain applicable licenses by operation, object and effective period |
 | IndustryTemplate | required fields, certificates, workflows, checklists, reports, role paths | classify as common, configurable template, or independent module |
 | Vehicle | profile, certificates, technical grade, insurance, maintenance, GPS identity, tank/trailer attributes where applicable | often joins enterprise; trajectory remains external/event data |
 | Driver/Personnel | employment, post, qualification, training, exams, onboarding state | personal data requires masking and retention rules |
@@ -346,16 +353,16 @@ Standards corpus layers:
 | Group / association standards | `T/...` | mark as optional/customer-adopted unless contract says otherwise |
 | Enterprise / customer rules | internal safety system, operation handbook, acceptance checklist | mark as customer-specific and not general regulation |
 
-Effective-source registry rules, web-verified on 2026-07-06:
+Effective-source registry rules:
 
 - Prefer official sources: National People's Congress / State Council / Ministry of Transport / Ministry of Emergency Management / State Administration for Market Regulation standard platforms / official local government releases.
 - Treat legal portals, industry media, training slides, and vendor documents as discovery leads only. Do not activate product rules from them without official source confirmation.
 - Record `source_url`, `issuer`, `document_no`, `publish_date`, `effective_date`, `status`, `scope`, `industry`, `rule_owner`, and `last_verified_at` for every law, regulation, standard, checklist, or customer rule.
 - Distinguish `law/regulation`, `department rule`, `normative file`, `mandatory national standard`, `recommended standard`, `industry standard`, `local rule`, and `enterprise rule`.
 - Before generating compliance conclusions, verify whether a standard is current, superseded, partially replaced, or only recommended. Deprecated vehicle or repair standards must not drive active hard-stop rules.
-- When source documents conflict, choose the stricter/applicable rule only after recording the conflict, scope, and human decision owner.
+- When sources conflict, resolve jurisdiction, authority, scope, effective period and exceptions with the accountable reviewer. Keep unresolved conclusions open.
 
-Current regulatory baseline to check before product specification:
+Candidate sources to check before product specification:
 
 | Source Family | Key Current Sources | Product Mapping |
 |---|---|---|
@@ -364,7 +371,7 @@ Current regulatory baseline to check before product specification:
 | Enterprise/person/vehicle baseline | `道路运输条例`; `道路运输从业人员管理规定` (2026 revision); `道路运输车辆技术管理规定`; `道路运输车辆动态监督管理办法`; two-type personnel safety assessment measures | enterprise files, two-type personnel, driver/escort qualification, vehicle technical files, dynamic monitoring |
 | Passenger and station baseline | `道路旅客运输及客运站管理规定` (2023 revision); `汽车客运站安全生产规范` (2024); passenger/station safety inspection standards | passenger transport, charter/tourism passenger, source station check, station release, station ledger |
 | Urban bus and taxi baseline | `城市公共交通条例`; `城市公共汽车和电车客运管理规定`; `巡游出租汽车经营服务管理规定`; `网络预约出租汽车经营服务管理暂行办法`; taxi driver qualification rules | city bus, cruise taxi, ride-hailing, driver scale, platform data gaps, dispatch and service safety |
-| Freight and network freight baseline | `道路货物运输及站场管理规定` (2026 revision); network freight / network cargo platform operation rules and service guidance | ordinary freight, freight station, network freight carrier/platform data, waybill/operation relation |
+| Freight and network freight baseline | `道路货物运输及站场管理规定` (2026 revision), `网络货运承运平台经营管理办法` (`KS-TRAFFIC-NETWORK-FREIGHT-2026`) | distinguish carrier and matching roles, waybill and actual operation |
 | Dangerous goods baseline | `道路危险货物运输管理规定` (2026 revision); `危险货物道路运输安全管理办法`; `危险货物道路运输企业安全管理规范` (2025); dangerous-goods standard families | driver/escort/vehicle/tank/cargo/e-waybill/checklist/risk task and human release decision |
 | Radioactive goods baseline | `放射性物品道路运输管理规定` (2026 revision) | radioactive transport qualification, package/vehicle/personnel evidence, stricter approval and audit |
 | International road transport baseline | `国际道路运输管理规定` (2023 revision) | cross-border permits, routes, vehicle/personnel qualification, document validity |
@@ -404,6 +411,14 @@ Do not promise full nine-industry depth in one P1 release. Use P1 to validate th
 Scenic/tourism passenger transport should normally stay inside this traffic domain as a cross-template overlay across road passenger transport, station operation, maintenance, training, and operation data. Split it into a separate domain file only if it becomes a standalone product line with its own lifecycle, acceptance package, and routing rules.
 
 ## Core Workflows
+
+网络货运承运平台的**换车订单**　挖掘需求时，请调度和审核员拿一笔被退回的普货订单，查谁与托运人签运输合同、谁担承运责任、谁实际运输。若只撮合交易，另查适用规定。对承运平台，分清退单源于证件误拦、现场换车未同步，还是单证上传失败。对照现有证照库和派车记录，先判断修复数据同步是否已能解决问题。依据为 `KS-TRAFFIC-NETWORK-FREIGHT-2026` 第2、10、14、31条。
+
+**交接示例**　假设项目选择在派车确认时核验。调度员选择实际承运人、车辆和司机，确认时按此单重查经营范围、车辆类型、总质量、证件和线下实际人车。普货车辆总质量4500千克，按第10条两项证件例外处理，其余条件照查。换成4501千克且缺车辆道路运输证，指出车辆和缺证项，保留已填内容，允许换车或补证后重核。总质量未知先查车辆档案，不能按零处理。原车通过的结果不沿用。见 `KS-TRAFFIC-NETWORK-FREIGHT-2026`。
+
+**联调与回归**　模拟同批两单，分别由总部和异省分支办理，检查单证送到各自应报的省级监测系统。按当地接口约定核实成功凭据。若一单已收、一单超时，重开按单证标识查询后者，明确未收才按约补报，前者保持已收。回读省端记录、实际派车和上传明细，分开判定人车核验、单证接收和运输完成。此例的回执与补报方式待对接方确认。
+
+**效果验证**　示例目标是减少合规订单误拦。试点前后按相同地区、业务类型和观察期，以独立复核为合规的订单为分母，按订单去重统计首次被误拦的比例，同时抽查不合规订单误放、换车未重核和无法核实的数量。若误拦下降但误放增加，先复查例外条件，再决定是否扩大使用。
 
 **安全例会**（安全会议、安全生产例会、safety meeting、regular safety meeting）：分别说明会议安排、参与记录、纪要和后续任务；开会、签到、完成培训与问题闭环是不同结果。会议频次及必到人员以项目依据为准。
 
@@ -500,9 +515,9 @@ Online inspection: retain the source and time of remote evidence; distinguish in
 | Scenario | Role | Expected Result |
 |---|---|---|
 | high-risk alert disposition | regulator / safety manager | alert assigned, handled/escalated, evidence and audit visible |
-| multi-industry enterprise license check | regulator / enterprise | required license set is the union of active industries |
+| multi-industry enterprise license check | regulator / enterprise | retain all relevant licenses on the profile, apply only those governing this operation and its parties at the business date |
 | two-type personnel certificate expiry | regulator / enterprise | risk shown without deleting personnel; source certificate traceable |
-| road passenger safety staffing | regulator / enterprise | required safety-manager count is derived from the current passenger-enterprise rule and verified active vehicle count; threshold/minimum boundaries, source version and local overlay are visible |
+| road passenger safety staffing | regulator / enterprise | compare 19 and 20 passenger vehicles held by the enterprise with the same number dispatched today. Verify organization and full-time staffing duties separately under the applicable rule |
 | driver onboarding with customer-specific steps | safety manager | workflow instance supports configured steps, evidence, return, and approval |
 | training task overdue | safety manager / driver | reminder, overdue state, reassignment, and report impact are visible |
 | pre-trip briefing acknowledgement | driver / dispatcher | acknowledgement captured; expired/missing acknowledgement creates exception |

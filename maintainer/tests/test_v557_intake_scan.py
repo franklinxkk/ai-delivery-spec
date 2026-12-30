@@ -48,7 +48,13 @@ class IntakeAndScan(unittest.TestCase):
             src.write_text('自动处理。','utf8')
             output=subprocess.check_output([sys.executable,'-B','-X','utf8',str(ROOT/'scripts/scan_requirement_ambiguity.py'),str(src),'--format','json'],text=True,encoding='utf8')
             self.assertTrue(json.loads(output)['findings'])
-        self.assertIn('5.5.8',subprocess.check_output([sys.executable,'-B',str(cli),'version'],text=True))
+        from requirement_contract import VERSION
+        self.assertEqual(VERSION,subprocess.check_output([sys.executable,'-B',str(cli),'version'],text=True).strip())
+        # A subtitle is optional. Require the complete version in the sole H1,
+        # so neither a body mention nor a longer version with the same prefix passes.
+        lines = (ROOT / 'SKILL.md').read_text('utf8').splitlines()
+        headings = [line.split()[:5] for line in lines if line.startswith('# ')]
+        self.assertEqual(headings, [['#', 'AI', 'Delivery', 'Spec', VERSION]])
 
 if __name__=='__main__':
     unittest.main()

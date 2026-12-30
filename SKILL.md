@@ -1,44 +1,27 @@
 ---
 name: ai-delivery-spec
 license: MIT
-description: Clarify, create, review and change requirements, PRDs and prototypes for products, services and office workflows. Includes local project templates and validators. 中文：需求判断、澄清、PRD、原型、变更与验收；一句话想法、表单表格和微小改动也适用。纯翻译、排版、抄录或明确步骤交由对应工具。
+description: Discover and design product requirements, review PRDs or prototypes, hand off implementation and verify acceptance across changes. 用于判断需求值不值得做、现有配置能否满足、澄清业务分歧、设计产品交互与核对设计规范、精简需求、跨人接手、改版与验收回归。纯翻译、排版和照既定步骤执行无需调用。
 ---
 
-# AI Delivery Spec 5.5.8 — 需求判断与交付
+# AI Delivery Spec 5.6.0
 
-按当前目标选择方法与产物，保留业务事实、决定权和交付依据。
+已定小改就地改。**同一笔业务，按交付物分别核对。**
 
-## 保留这些约束
+- **[需求书](references/specify.md)** 按页面和业务对象写。同一动作的范围、条件、结果、例外和恢复放在一起。接手人从按钮名找到一处就能判一笔。
+- **[高保真原型](references/prototype.md)** 从可见入口沿约定路径逐步实点，换角色还能接着办同一单。关键分支能看、能操作、能返回。可用样例演示差异，沿用项目设计体系，无须复刻全部权限、状态组合和后台服务。
+- **[实现验收](references/change-acceptance.md#test)** 用指定环境的实际读写和下游结果判断。明确要求的联调、并发等按约验证，演示不能替代。
 
-- **范围与决定权**：整理原话或接手改写稿时，用已有授权和最新决定核对会改变业务结果的规则。金额、时限、条件或动作仍有疑点，就向当前操作者问清具体口径。已确认的直接沿用，收到明确答复就回填原处。对方也不确定时，只将该项留待确认，继续其他工作。原型默认值和模型建议不能代替决定。产品是否禁止操作按已授权规则判断。
-- **来源与版本**：区分事实、观察、推断、建议和未知；冲突回到对象、适用范围与来源，不凭新旧、模型一致或文字流畅裁决。当前法规、标准及易变信息核实版本和适用性；原文访问失败可用权威佐证，说明实际核实范围。
-- **业务行为与复杂度**：说清谁在什么条件下操作哪个对象、成功改变什么、失败保留什么以及如何继续。先判断去掉新增机制会破坏哪项已知业务结果，再比较现有能力或系统自动处理能否承担。把决定交给确实需要作判断的人。增加设置前，说明谁会在什么场景改变它，以及使用结果有何差异。已有样式、默认值和系统可推导的信息直接沿用。首版只写接收者为本次结果必须知道的事。未经授权的建议即使容易实现，也不混入交付条件。
-- **存量保真**：定位实际入口、对象、消费者和旧数据，保护未取消的路径、合法操作、字段含义及视觉约定。同一规则在受影响原处同步；新默认不自动改写旧对象，演示数据重置和文案修改不能掩盖执行问题。
-- **覆盖与完成**：长任务、跨模块多轮变更或明确逐一核验时，沿用计划或检查点记录来源、范围、完成条件、版本和证据；反查原始要求，不能只核对生成的计划。小改只处理受影响项，不新建过程文件。验证操作时，从约定入口按实际分工走到结果使用处。结论引用同一对象的操作与可复查结果；为绕过阻断而切身份、改道或代造状态，另记诊断结果。未到终点按实际进度报告。详见[覆盖记录](references/context.md#覆盖与执行)。
+一起交付时，像接手人一样只打开成品。按页面名找规则，在原文旁看清关键实图，再从原型点到结果。缺哪一处就补哪一处。分别下结论。“全链路”以本次委托为准。
 
-## 工具与文件范围
+**发现。** 谁损失了什么？先查现有入口、开关和选项，分清缺配置、缺说明和缺能力。只问仍会改变结果的取舍。可以不开发。
 
-日常讨论只需阅读。可选校验工具读取指定的项目文件，按所选路径写入结果，可运行本地 Python、Git 或 Node。离线校验无需账号或 API 密钥。安装依赖、联网检索和对外发布各按宿主权限与本次授权执行。
+**决定。** 遮住提问，单凭有效原件和答复能推出什么？就近保留依据、适用范围、例外和被替代的部分。“希望能查”没有说明谁被授权。样例、旧用例或提议不能补足决定。演示参数留在示例。未决就地写明。
 
-## 按具体缺口取参考
+**接手与变更。** 先按原件独立推演，再看共识稿。让其他条件成立，只换一个会改变结果的事实。报表按原单逐项算到展示前，分项无依据不分摊。改版沿用旧输入，分清历史、界点和之后；旧错法仍能识别吗？若被别的条件挡住，换笔能到达原判断的。另找一处大家都忽略的例外。
 
-跨阶段沿用有效决定与对象，注明证据和缺口。小改直接回填。
+中文 PRD 沿用母版，参照[成稿](references/specify.md#中文成稿)和[人员选择器](examples/reader-module.md)。按[面板](references/specify.md#组件与配置项)写差异，共用项写一次。新建整本且无母版才用[完整模板](references/templates/unified-requirement-prd-template.md)。
 
-| 当前需要 | 可选资源 |
-|---|---|
-| 判断机会、比较方案、澄清关键未知 | [discover](references/discover.md) |
-| 写业务规则、正式角色权限、办公流程或验收规格 | [specify](references/specify.md) |
-| 选演示权限、修改页面或检查配置能否实际使用 | [prototype](references/prototype.md)；[机制取舍与消费示例](examples/configuration-to-consumption.md) |
-| 找受影响入口、复核测试记录或判断能否宣称闭环 | [change-acceptance](references/change-acceptance.md) |
-| 恢复大材料、交接或接着按规格开发 | [context](references/context.md) |
-| 团队资料、评审工作台或显式生命周期 | [team-customization](references/team-customization.md)、[review-workspace](references/review-workspace.md)、[lifecycle](references/lifecycle.md) |
-| 长任务反复漏项、适配接收工具或比较模型 | [tool-adapters](references/tool-adapters.md) |
-| 核对阶段输入输出、领域知识或已有契约 | [stages](references/stages.md)；`python scripts/query_domain.py --list`，不需通读目录 |
+[独立试算与对账](examples/configuration-to-consumption.md#native) · [报告核查](examples/configuration-to-consumption.md#report) · [重放已知错法](examples/configuration-to-consumption.md#replay)。脚本只核读数。
 
-## 按接收者下一步交付
-
-沿用指定形式、项目模板和设计原件，只交当前必要内容，小改回填原处。未指定形式时选择能支持下一步的最小产物，不默认同时制作 PRD、原型、台账或工程工作包。有角色差异的规格在正文交代谁能对哪些对象做什么。演示权限沿用项目选择；浏览器实操、模拟依赖、生产授权各按所见交付。
-
-跨文件冲突、复杂角色链或明显接收歧义可用独立冷读；要求逐模块审查时覆盖全部约定模块，代表任务不能代替。其余按风险取样，不强制小改全角色、全页面复核。局部结论不扩大到全项目；缺少某项检查证据不等于用户未做测试，也不自动新增产品发布门槛。
-
-`/ads`、`/dig`、`/prd`、`/proto`见[README](README.md#shortcuts)。用户接着要求开发时，以原规格为准，转工程流程实现已定部分。发布、文档渲染及运营沿用相应流程，各按实证交付。
+按需查阅 [发现](references/discover.md) · [领域](references/domains/domain-guide.md) · [接手](references/stages.md) · [团队](references/team-customization.md) · [续做](references/context.md) · [正式追踪](references/lifecycle.md)。

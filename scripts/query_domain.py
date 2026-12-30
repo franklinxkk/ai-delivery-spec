@@ -61,7 +61,7 @@ def binding_use(source: dict[str, object], overdue: bool) -> str:
     classification = effect_class(source)
     if classification in {"product_pattern", "change_watch"}:
         return "prohibited"
-    if overdue:
+    if overdue or source.get("requires_recheck") is True:
         return "reverify_source_before_use"
     return "verify_applicability"
 
@@ -305,6 +305,17 @@ def main() -> int:
         "Source review is overdue or undated. Recheck the original and its applicability before using it as a current constraint."
         if english else "以下来源已到复核期或缺少日期。用于当前约束前，请重新核对原文和适用范围。"
     )
+    partial = {s["id"] for s in sources.get("sources", []) if s.get("requires_recheck") is True}
+
+    def review_message(expired, refs):
+        pending = sorted(partial.intersection(refs))
+        parts = [refresh_warning] if expired else []
+        if pending:
+            prompt = ("Check the original provisions before use. Only partially reviewed: "
+                      if english else "以下来源仅部分复核，用作约束前须查对应原文　")
+            parts.append(prompt + ", ".join(pending))
+        return " ".join(parts) or None
+
     custom_root = args.custom_root.resolve()
     custom_config = {}
     if (custom_root / "config.yaml").is_file():
@@ -416,16 +427,18 @@ def main() -> int:
         guide = DOMAIN_GUIDES.get(domain_id, {})
         record.update({k: guide[k] for k in ("name_zh", "summary_zh", "name_en", "summary_en", "aliases") if k in guide})
         if guide: record["vocabulary"] = [{"term": t[0], "aliases": t[1], "section": t[2]} for t in guide["terms"]]
-        record["source_refresh_warning"] = (
-            refresh_warning if record.get("source_reviews_due") or any(
+        record["source_refresh_warning"] = review_message(
+            record.get("source_reviews_due") or any(
                 source.get("stale") for source in record.get("source_refs", []) if isinstance(source, dict)
-            ) else None
+            ),
+            (s["id"] for s in domain_sources) if item is not None and record["origin"] == "official" else (),
         )
         record["source_usage_rule"] = usage_rule + (
             " product_pattern/change_watch cannot establish binding requirements."
             if english else " product_pattern/change_watch 不能生成硬要求。")
         if args.search:
             section = ""
+            parent_section = ""
             matches = []
             local_aliases = dict(aliases)
             vocabulary_sections = {term: section for term, _, section, _ in guide.get("terms", [])}
@@ -440,7 +453,11 @@ def main() -> int:
             for number, line in enumerate(knowledge_path.read_text(encoding="utf-8").splitlines(), 1):
                 heading = re.match(r"^#{2,3}\s+(.+)", line)
                 if heading:
-                    section = heading[1].strip()
+                    # The built-in guides index modules (##). A case title (###) must
+                    # not relabel the surrounding workflow or its subsequent table.
+                    if line.startswith("## "):
+                        parent_section = heading[1].strip()
+                    section = (parent_section if guide and parent_section else heading[1].strip())
                 matched = [term for term in local_terms if term_matches(term, line)]
                 if matched:
                     matched_concepts = [key for key, group in local_concepts.items() if any(term_matches(term, line) for term in group)]
@@ -499,7 +516,10 @@ def main() -> int:
                    "truncated": len(hits) > args.limit, "hits": shown,
                    "domain_source_reviews_due": domain_reviews,
                    "cited_source_reviews_due": cited_reviews,
-                   "source_refresh_warning": refresh_warning if domain_reviews or cited_reviews else None,
+                   "source_refresh_warning": review_message(
+                       domain_reviews or cited_reviews,
+                       (s for h in shown if h["origin"] == "official" for s in h["source_refs"]),
+                   ),
                    "source_usage_rule": usage_rule}
         if not hits:
             availability = all(record["origin"] != "generic_fallback" for record in records) if args.domain else None

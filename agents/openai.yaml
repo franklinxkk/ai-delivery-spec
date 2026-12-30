@@ -1,7 +1,7 @@
 interface:
-  display_name: "AI Delivery Spec｜需求判断与交付"
-  short_description: "Clarify product and office needs, from small edits to PRDs"
-  default_prompt: "使用 $ai-delivery-spec 处理当前产品或办公流程需求，清晰小改直接完成；关键业务选择未定时先澄清，再交付当前所需结果与验证边界。"
+  display_name: "AI Delivery Spec｜需求全周期协作"
+  short_description: "挖掘需求、设计与复核原型，换人时找回业务决定，改版后核对实际结果"
+  default_prompt: "使用 $ai-delivery-spec 处理当前需求，保留业务决定和例外，按本次交付范围核对结果。"
 
 policy:
   allow_implicit_invocation: true

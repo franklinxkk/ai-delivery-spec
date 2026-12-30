@@ -148,6 +148,15 @@ def _return_conflict(block: str) -> bool:
     return False
 
 
+def without_ui_copy(line: str) -> str:
+    """Skip quoted labels locally, keeping adjacent business statements."""
+    parts = re.split(r"([。；;])", line)
+    for index, part in enumerate(parts):
+        if re.search(r'按钮|文案|标签|列名|字段名|\b(?:button|label|caption|copy|column name)\b', part, re.I):
+            parts[index] = re.sub(r'“[^”]*”|「[^」]*」|"[^"\n]*"|\x60[^\x60\n]*\x60|\x27[^\x27\n]*\x27', '', part)
+    return "".join(parts)
+
+
 def explicit_question_candidates(text: str) -> list[dict]:
     """Find directly stated intake questions; do not infer missing domain policy.
 
@@ -165,8 +174,7 @@ def explicit_question_candidates(text: str) -> list[dict]:
                           r"不在(?:本期|本次)范围|本期不做|out of scope", re.I)
     for number, line in enumerate(lines, 1):
         # Only UI copy is exempt. Quoting a business question does not answer it.
-        if re.search(r'按钮|文案|标签|列名|字段名|\b(?:button|label|caption|copy|column name)\b', line, re.I):
-            line = re.sub(r'“[^”]*”|「[^」]*」|"[^"\n]*"|`[^`\n]*`|\x27[^\x27\n]*\x27', '', line)
+        line = without_ui_copy(line)
         for clause in re.split(r"[。；;]|但是|\bbut\b", line):
             clause = re.sub(r"^\s*(?:[-*]|\d+[.)、])\s*", '', clause).strip()
             match = cue.search(clause)
@@ -226,6 +234,28 @@ def _table_cells(line: str) -> list[str]:
     return cells if len(cells) >= 3 or (len(cells) == 2 and line.lstrip().startswith('|')) else []
 
 
+def _metric_answered(line: str, context: str, trigger: str, guard: str) -> bool:
+    """Use evidence for this metric only. A label or a percentage is not a definition."""
+    parts = [part for part in re.split(r"[。\n]", line) if re.search(trigger, part, re.I)]
+    if len(parts) != 1 or len(re.findall(trigger, parts[0], re.I)) != 1:
+        return False  # Do not let one defined metric silence another on this line.
+    part = parts[0]
+    if re.search(r"待定|待确认|未明确|未定|未知|暂用|是否|待补|未指定|待明确|待核实|[?？]|\b(?:unknown|TBD|pending)\b", part, re.I):
+        return False
+    if _bound_guard(line, context, trigger, guard):
+        return True
+    # A named, unchanged source is distinct from defining a new calculation.
+    source = r"\s*(?:已有|既有)?(?:指标库|指标)?\s*(?:M|METRIC|KPI)-[A-Z0-9]+(?:[-_][A-Z0-9]+)*(?![A-Z0-9_-])"
+    if not re.search(r"重新|重算|另算|调整|修改|改为|新建|覆盖|建议|暂未|未引用|未沿用|未复用", part):
+        reference = rf"(?:引用|沿用|复用){source}|按{source}\s*(?:原值|原样|直接展示)"
+        if any(re.search(trigger, piece, re.I) and _affirmative_match(piece, reference)
+               for piece in re.split(r"[，,；;]", part)):
+            return True
+    # Bound the rate to two explicit counts, never just an arbitrary slash.
+    count = r"[\w]{2,24}(?:数|量|人次|次数)"
+    return _affirmative_match(part, rf"(?:完成率|通过率|离职率)\s*(?:等于|为|[：:=＝])\s*{count}\s*(?:除以|/|÷)\s*{count}")
+
+
 def inspect_content(text: str, *, intake_questions: bool = False) -> dict:
     """Bounded Chinese/English probes, never an NLP completeness or truth proof.
 
@@ -240,7 +270,7 @@ def inspect_content(text: str, *, intake_questions: bool = False) -> dict:
     probes = [
         ("publication", "state_authority", {"state"}, r"(?:审批|审核)通过.{0,15}(?:可|可以|允许)发布|\bapprov(?:al|ed)\b[^.;\n]{0,45}\b(?:can|may|eligible|allowed)\b[^.;\n]{0,25}\bpublish|\b(?:can|may|eligible|allowed)\b[^.;\n]{0,25}\bpublish[^.;\n]{0,25}\bafter approval\b", r"(?:手动|人工|点击|定时|自动|发布人|发布角色|不立即|不会自动).{0,25}发布|发布.{0,20}(?:手动|人工|角色|时机)|\b(?:manual(?:ly)?|automatic(?:ally)?|scheduled|publisher)\b[^.;\n]{0,35}\bpublish|\b(?:publish\w*|publication)\b[^.;\n]{0,35}\b(?:manual(?:ly)?|automatic(?:ally)?|scheduled|role)\b", "通过后谁在什么条件下发布？区分发布资格与实际发布事件。"),
         ("return-object", "recovery", {"state"}, r"退回(?!历史|记录|原因)[^。；;|\n]{0,20}(?:重新|再次|重提|提交)|\breturn(?:ed)?\b[^.;\n]{0,50}\bresubmit|\bresubmit\w*\b[^.;\n]{0,35}\breturn(?:ed)?\b", r"原单|原对象|新单|新对象|同一.{0,8}(?:ID|编号)|保留.{0,8}(?:ID|编号)|\b(?:same|original|new)\s+(?:record|object|request|ID)\b|\b(?:keep|retain|preserve)\w*\s+(?:the\s+)?(?:ID|identifier)\b", "退回后修改原对象还是新建？原编号、历史及再次提交去向如何处理？"),
-        ("null-meaning", "null_stale", set(), r"字段.{0,12}(?:可空|为空)|允许.{0,8}空值|未采集.{0,10}(?:按|计为|记为)\s*(?:数值\s*)?0", r"(?:空值|为空|未采集).{0,30}(?:表示|代表|区别|不等于|未知|不适用)|(?:不|不得|不能)按\s*0", "空值在此字段代表未知、不适用还是尚未采集？是否与零不同，如何参与计算？"),
+        ("null-meaning", "null_stale", set(), r"字段[^，,。；;！？|]{0,12}(?:[，,|]\s*(?:允许)?)?(?:可空|为空(?!时[，,]?\s*(?:不|不会|只)?触发))|允许.{0,8}空值|未采集.{0,10}(?:按|计为|记为)\s*(?:数值\s*)?0", r"(?:空值|为空|未采集).{0,30}(?:表示|代表|区别|不等于|未知|不适用)|(?:不|不得|不能)按\s*0", "空值在此字段代表未知、不适用还是尚未采集？是否与零不同，如何参与计算？"),
         ("metric-population", "metric_definition", {"metric"}, r"完成率|通过率|离职率|活跃用户|completion rate|pass rate|active users|\b(?:employee|staff)\s+turnover\b|\bturnover\b(?=[^.;\n]{0,100}\b(?:employee|staff|departures)\b)", r"分母|统计人群|纳入.{0,20}(?:用户|人员)|去重.{0,12}(?:用户|人员)|denominator|population", "先区分新增指标定义与引用：引用先定位既有定义，新定义再核对适用的对象、分母、去重及时间窗；不因命中候选而新增配置字段。"),
         ("retry-result", "recovery", set(), r"(?:提交|保存|写入|支付)失败.{0,12}(?:重试|再试)|\b(?:submit|save|write|payment)\w*\b[^.;\n]{0,20}\bfail\w*\b[^.;\n]{0,25}\bretry|\bretry\b[^.;\n]{0,25}\bfailed\s+(?:submit|save|write|payment)", r"幂等|重复.{0,12}(?:不|防止)|未写入|已写入|保留.{0,10}输入|查询.{0,10}结果|\bidempot\w*|\b(?:avoid|prevent)\w*\s+duplicate|\balready\s+(?:written|saved|paid)|\bquery\w*[^.;\n]{0,20}\bresult", "失败时是否已产生副作用？再次提交会重复写入吗，如何确认与恢复？"),
         ("state-ordinal", "change_propagation", {"migration", "state"}, r"(?:已完成|状态).{0,35}第\s*[一二三四五六七八九十\d]+\s*(?:个)?(?:状)?态.{0,15}(?:改|变|调整)|(?:插入|新增).{0,10}状态.{0,20}(?:序号|编号)", r"稳定.{0,10}(?:键|编码|标识)|不使用.{0,10}(?:序号|顺序)|(?:消费者|筛选|报表|过滤).{0,30}(?:同步|映射|迁移|更新)", "状态序号改变会影响哪些筛选、报表、接口和历史对象？使用稳定含义并逐项核实消费者。"),
@@ -293,7 +323,8 @@ def inspect_content(text: str, *, intake_questions: bool = False) -> dict:
                 continue  # A scope reference does not redefine the metric contract.
             if re.search(trigger, line, re.I):
                 risks.update(facets)
-                guarded = _bound_guard(line, context, trigger, guard)
+                guarded = (_metric_answered(line, context, trigger, guard) if kind == "metric-population"
+                           else _bound_guard(line, context, trigger, guard))
                 if kind == "return-object":
                     guarded = guarded or _bound_guard(line, context, trigger, r"(?:仍用|沿用|保留)原\s*(?:ID|编号|合同号)|(?:ID\s*[/与和]\s*号|编号|合同号)不变")
                     # A field row can itself state stable identity throughout
@@ -382,14 +413,37 @@ def inspect_content(text: str, *, intake_questions: bool = False) -> dict:
             "coverage": "bounded_probes; absence_of_findings_is_not_semantic_proof"}
 
 
+def _settled_approval(before: str, after: str) -> bool:
+    # An answer for a different item before a comma cannot settle this approval.
+    local = re.split(r"[，,]|但", before)[-1]
+    if re.search(r"禁止|不得|不(?:允许|能|可|应|会|要|做|支持|启用|采用)|无需|取消|不\s*$", local):
+        return True
+    if re.search(r"(?:文案|标签|按钮名|提示文字).{0,12}(?:改为|改成|替换为|显示|写作|[:：])\s*(?:超时|逾期|超期)?\s*$", local):
+        return True
+    decided = r"已(?:确认|决定|确定|批准)|已(?:由|经)[^，,。；;]{1,16}(?:批准|决定|确认)"
+    return bool(re.search(decided, local) or re.search(r"已决定[，,][^，,]*$", before)
+                or re.match(r"[^，,。；;]{0,36}[，,]?\s*(?:" + decided + r"|不在本次范围|本期不做)", after))
+
+
 def scan(text: str) -> list[dict[str, object]]:
     findings = []
     for line_no, line in enumerate(prose_lines(text), 1):
+        line = without_ui_copy(line)
         for kind, pattern in PATTERNS.items():
             for match in re.finditer(pattern, line):
+                context = line
                 if kind == "undefined-default":
-                    before = re.split(r"[。；;]", line[:match.start()])[-1]
-                    after = line[match.end():match.end() + 18]
+                    before = re.split(r"[。；;]|但是|但", line[:match.start()])[-1]
+                    after = re.split(r"[。；;]|但是|但", line[match.end():], 1)[0]
+                    context = before + match[0] + after
+                    # Only a complete layout value settles this one default.
+                    # Keep other defaults and automatic actions on the same line.
+                    if match[0] == "默认" and re.match(
+                        r"\s*(?:纵向|横向|水平|垂直|居中|左对齐|右对齐)"
+                        r"(?!\s*[，,（(]\s*(?:待定|未定|待确认|未确认|不明|TBD))(?=\s*(?:[，,。；;|（(）)\]]|$))",
+                        line[match.end():],
+                    ):
+                        continue
                     if match[0] == "默认" and re.match(
                         r"\s*(?:(?:最多|最少)?[+-]?\d+(?:\.\d+)*(?::\d+)?(?:\s*[×xX]\s*\d+)?(?:\s*(?:%|次|秒|分钟|天|条|行|页|像素|px))?|全量|全选)"
                         r"(?=\s*(?:[，,。；;、|（(）)\]]|$))", line[match.end():]
@@ -401,25 +455,98 @@ def scan(text: str) -> list[dict[str, object]]:
                     if (match[0] == "默认" and cell_value and cell_value[2].lstrip().startswith(cell_value[1])
                             and not re.search(r"待定|未定|不明|根据情况|待确认|TBD", cell_value[1], re.I)):
                         continue
-                    if re.search(r"(?:不|不会|不得|不能|没有|无需|禁止|当|若|后|时|仅)", before) or re.match(r"(?:选择|选中|显示|全部|关闭|开启|为|[:：])", after):
+                    if match[0] == "自动" and re.match(r"\s*(?:通过|审批|批准)", after):
+                        # “超时” names an event, and “值不值得” asks about a proposal.
+                        # Neither the character 时 nor an unrelated 不 settles a rule.
+                        if _settled_approval(before, after):
+                            continue
+                    elif re.search(r"(?:不|不会|不得|不能|没有|无需|禁止|当|若|后|时|仅)", before) or re.match(r"(?:选择|选中|显示|全部|关闭|开启|为|[:：])", after):
                         continue
-                if kind == "vague-capability" and re.search(r"(?:仅|只)(?:需|要)?$", line[max(0, match.start() - 3):match.start()]):
+                if kind == "vague-capability" and re.search(r"(?:(?:仅|只)(?:需|要)?|不)$", line[max(0, match.start() - 3):match.start()]):
                     continue
                 findings.append({
                     "id": f"AMB-{len(findings)+1:03d}",
                     "kind": kind,
                     "line": line_no,
                     "text": match.group(0),
-                    "context": line.strip()[:240],
+                    "context": context.strip()[:240],
                     "advisory": True,
                     "action": "check the cited context; clarify only a decision still missing",
                 })
     return findings
 
 
+def scan_reuse(text: str) -> list[dict[str, object]]:
+    """Suggest reviewing identical long lines in three distinct Markdown sections."""
+    lines = prose_lines(text)
+    headings: list[tuple[int, str]] = []
+    occurrences: dict[str, dict[tuple[str, ...], int]] = {}
+    example = re.compile(r"示例|样例|举例|反例|用例|验收|\b(?:examples?|demo|tests?)\b", re.I)
+    divider = re.compile(r"\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?")
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip() or raw.startswith(("    ", "\t")):
+            continue
+        line = raw.strip()
+        heading = re.match(r"^(#{1,6})\s+(.+)", line)
+        if heading:
+            level = len(heading[1])
+            while headings and headings[-1][0] >= level:
+                headings.pop()
+            headings.append((level, heading[2]))
+            continue
+        section = tuple(title for _, title in headings)
+        if any(example.search(title) for title in section):
+            continue
+        # Compare complete data rows, preserving different scopes, defaults
+        # and examples. Repeated headers and references are expected.
+        if "|" in line and number < len(lines) and divider.fullmatch(lines[number].strip()):
+            continue
+        if (line.startswith((">", "<", "`", "{", "[", "![")) or example.search(line)
+                or re.search(r"例如|本例|参见|详见|沿用|复用|同上|见表\s*\d|\]\(", line)
+                or len(re.findall(r"\w", line)) < 32):
+            continue
+        occurrences.setdefault(line, {}).setdefault(section, number)
+
+    findings = []
+    for line, positions in occurrences.items():
+        if len(positions) < 3:
+            continue
+        numbers = list(positions.values())
+        action = "核对适用对象、默认值和效果。相同的说明可在共用处写一次，各处引用并保留差异和必要提示。"
+        findings.append({
+            "kind": "repeated-guidance", "advisory": True, "line": numbers[0], "lines": numbers,
+            "text": line, "context": f"第 {'、'.join(map(str, numbers))} 行有相同说明「{line[:80]}」。{action}",
+            "action": action,
+        })
+    return findings
+
+
+def _state_question(lines: list[str]) -> dict | None:
+    """Locate one unresolved state action, independently of other state labels."""
+    authority = (r"状态.{0,8}(?:由.{1,16}(?:维护|更新|负责|决定|写入|管理)|以.{1,20}为准)"
+                 r"|由.{1,18}(?:维护|更新|决定|写入|管理).{0,10}状态"
+                 r"|(?:state owner|system of record|source of truth)\s*(?::|is)\s*\w+")
+    for number, line in enumerate(lines, 1):
+        if re.match(r"^\s*#{1,6}\s", line):
+            continue
+        for part in re.split(r"[。；;]", without_ui_copy(line)):
+            if not re.search(r"状态|审批|审核|闭环|退费|调拨|workflow|lifecycle", part, re.I):
+                continue
+            if re.fullmatch(r"\s*(?:当前|下一)状态(?:(?:为|[：:])\s*[\w-]{1,12})?\s*", part):
+                continue
+            if _affirmative_match(part, authority) and not re.search(r"由谁|是否|待定|待确认|未知|\bTBD\b", part, re.I):
+                continue
+            excerpt = part.strip()[:240]
+            action = "由谁或哪个系统决定状态变化？请核对生效条件和结果依据。"
+            return {"kind": "state-authority", "line": number, "text": excerpt,
+                    "context": f"{excerpt} — {action}", "action": action, "advisory": True}
+    return None
+
+
 def scan_closure(text: str) -> list[dict[str, object]]:
     """Return missing requirement dimensions; never infer their answers."""
-    text = "\n".join(prose_lines(text))
+    lines = prose_lines(text)
+    text = "\n".join(lines)
     lowered = text.lower()
     actor_hits = re.findall(
         r"\bROLE-[A-Z0-9-]+\b|管理员|用户|运营|销售|申请人|审批人|财务|患者|医生|护士|药师|医保|质检|仓库|采购|供应商|门店|店长|调度|运维|客户|监管|测试",
@@ -431,8 +558,6 @@ def scan_closure(text: str) -> list[dict[str, object]]:
         ("scope-boundary", bool(re.search(r"范围|纳入|不包含|不做|边界|scope|out of scope", lowered)), "define included and excluded scope"),
         ("acceptance-evidence", bool(re.search(r"验收|预期结果|证据|签署|acceptance|expected|evidence|sign.?off", lowered)), "define executable acceptance and required evidence"),
     ]
-    if re.search(r"状态|审批|审核|闭环|退费|调拨|workflow|lifecycle", lowered):
-        lenses.append(("state-authority", bool(re.search(r"状态机|当前状态|下一状态|状态权威|谁维护|state owner|system of record|source of truth", lowered)), "locate authoritative transitions for this stateful behavior"))
     if re.search(r"退款|支付|赔付|金额|结算|退费|refund|payment|claim|settlement", lowered):
         lenses.append((
             "money-reconciliation",
@@ -464,6 +589,9 @@ def scan_closure(text: str) -> list[dict[str, object]]:
             "action": action,
             "advisory": True,
         })
+    state = _state_question(lines)
+    if state:
+        findings.append(state)
     return findings + inspect_content(text)["findings"]
 
 
@@ -471,9 +599,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("document", type=Path)
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown")
-    parser.add_argument("--profile", choices=["lexical", "closure", "full"], default="full")
+    parser.add_argument("--profile", choices=["lexical", "closure", "full", "reuse"], default="full",
+                        help="full = lexical + closure. Opt-in reuse checks identical lines or data rows "
+                             "with 32+ word characters across 3+ Markdown sections. Review before combining.")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--fail-on-findings", action="store_true")
+    parser.add_argument("--fail-on-findings", action="store_true",
+                        help="Exit 1 for any findings in the selected profile, including reuse suggestions.")
     args = parser.parse_args()
     if args.output and output_conflicts(args.output, args.document):
         parser.error("Choose a report path separate from the source document.")
@@ -483,6 +614,8 @@ def main() -> int:
         findings.extend(scan(text))
     if args.profile in {"closure", "full"}:
         findings.extend(scan_closure(text))
+    if args.profile == "reuse":
+        findings.extend(scan_reuse(text))
     for index, item in enumerate(findings, 1):
         item["id"] = f"AMB-{index:03d}"
     if args.format == "json":

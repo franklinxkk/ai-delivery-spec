@@ -35,7 +35,7 @@
         "required": ["id", "uri"],
         "properties": {
           "id": { "type": "string", "pattern": "^EVD-[A-Z0-9-]+$" },
-          "uri": { "type": "string", "minLength": 1 },
+          "uri": { "type": "string", "pattern": "\\S" },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
         }
       }
@@ -54,7 +54,7 @@
           "mandatory": { "type": "boolean" },
           "result": { "enum": ["pass", "fail", "blocked", "not_run"] },
           "actual_result": { "type": "string" },
-          "evidence_refs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "evidence_refs": { "type": "array", "items": { "type": "string", "pattern": "\\S" } },
           "defect_refs": { "type": "array", "items": { "type": "string" } },
           "notes": { "type": "string" }
         }
@@ -100,7 +100,7 @@
           "actor": { "type": "string", "minLength": 1 },
           "decision": { "enum": ["approve", "approve_with_conditions", "reject"] },
           "at": { "type": "string", "format": "date-time" },
-          "evidence_ref": { "type": "string", "minLength": 1 }
+          "evidence_ref": { "type": "string", "pattern": "\\S" }
         }
       }
     }
