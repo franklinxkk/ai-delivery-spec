@@ -11,6 +11,13 @@ from typing import Any
 
 import sys
 from cli_support import QUERY_TRUTH_HELP, dependency_message, output_conflicts, run_cli
+
+# Match the public CLI for redirected output without changing streams on import.
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
 try:
     import yaml
 except ModuleNotFoundError as exc:

@@ -252,6 +252,28 @@ def test_cli_scope_hides_whether_an_unreadable_target_exists(publishing, tmp_pat
             if gap["source"] == "supersedes"] == [("missing_source", target)]
 
 
+@pytest.mark.parametrize("encoding", ["cp1252", "gbk"])
+def test_standalone_query_utf8_help_and_error(monkeypatch, tmp_path, encoding):
+    monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    script = "query_product_truth.py"
+    help_text = run(script, "--help")
+    assert help_text.returncode == 0
+    assert "退出码" in help_text.stdout and "closure.gaps" in help_text.stdout
+    output = tmp_path / "切片.yaml"
+    missing = run(script, "--truth", tmp_path / "未提供.yaml", "--id", "R1", "--output", output)
+    assert missing.returncode == 2 and "未提供.yaml" in missing.stderr
+    assert not output.exists()
+
+
+def test_standalone_query_reports_written_slice_under_legacy_encoding(monkeypatch, publishing, tmp_path):
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    output = tmp_path / "切片.yaml"
+    seed = publishing["requirements"][0]["id"]
+    result = run("query_product_truth.py", "--truth", PUBLISHING, "--id", seed, "--output", output)
+    assert result.returncode == 0 and "切片.yaml" in result.stdout
+    assert yaml.safe_load(output.read_bytes())["closure"]["status"] == "complete"
+
+
 def test_cli_distinguishes_a_missing_source_from_a_scope_cut(publishing, tmp_path):
     seed = publishing["requirements"][0]["id"]
     restricted_target = publishing["requirements"][0]["source_refs"][0]
